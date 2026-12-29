@@ -6,7 +6,7 @@ const esc = s => String(s).replace(/[&<>"']/g, c => `&#${c.charCodeAt(0)};`);
 const NAMES = { F: 'F fetch', D: 'D decode', X: 'X execute', M: 'M memory', W: 'W write back' };
 
 const EXAMPLES = [
-  ['Load, then use', 4, `# lw gets its value in M, but add needs it in X.
+  ['Load, then use', 4, `# add needs t2 before lw has it.
 .data
 nums: .word 5, 7
 .text
@@ -79,7 +79,8 @@ more: addi a0, a0, -1
       ret`],
 ];
 
-let s = { src: EXAMPLES[0][2], cpu: 'pipe', fwd: true, at: 6, hex: false };
+let s = { src: EXAMPLES[0][2], cpu: 'pipe', fwd: true, at: 4, hex: false, all: false, more: false, started: false };
+let pick = null; // the stage the reader chose to look inside, until the clock moves
 let prog = null, one = null, pipe = null, timer = null, wait = null;
 const run = () => s.cpu === 'pipe' ? pipe : one;
 // Addresses stay in hex even in decimal mode, where they would mean nothing
@@ -103,7 +104,9 @@ function compile() {
   draw();
 }
 const total = () => prog ? Math.max(1, run().cycles.length) : 1;
-function go(at) {
+function go(at, stage = null) {
+  if (at !== s.at) s.started = true;
+  pick = stage;
   s.at = Math.min(total(), Math.max(1, at));
   if (s.at === total()) stop();
   draw();
@@ -128,7 +131,7 @@ function doing(stage, i, x, stalled) {
       if (i.fmt === 'E') return x.stop ? 'Stops the program' : 'Prints';
       if (i.fmt === 'B') return `Compares ${num(x.a)} and ${num(x.b)}: ${x.taken ? 'jump' : 'no jump'}`;
       if (i.fmt === 'J' || i.op === 'jalr') return `Jumps to ${x.target}`;
-      if (i.fmt === 'L' || i.fmt === 'S') return `Address: ${num(x.a)} + ${i.imm} = ${num(x.alu)}`;
+      if (i.fmt === 'L' || i.fmt === 'S') return `Address ${num(x.a)} + ${i.imm} = ${num(x.alu)}`;
       if (i.op === 'lui') return `Result ${num(x.alu)}`;
       if (i.op === 'auipc') return `PC + upper number = ${num(x.alu)}`;
       return `${num(x.a)} ${SIGN[i.op.replace(/i(u?)$/, '$1')]} ${num(i.fmt === 'R' ? x.b : i.imm)} = ${num(x.alu)}`;
@@ -140,46 +143,59 @@ function doing(stage, i, x, stalled) {
   }
 }
 
-function drawStages() {
+// Which instruction is in a stage right now
+function inStage(stage) {
   const c = run().cycles[s.at - 1];
-  const cards = Object.keys(NAMES).map(stage => {
-    let i, x, stalled = false;
-    if (s.cpu === 'pipe') {
-      const id = c.slots[stage], row = pipe.rows[id];
-      if (row) { i = row.inst; x = row.x; }
-      stalled = c.notes.some(n => n.type === 'stall') && (stage === 'D' || stage === 'F');
-      if (stage === 'F') stalled = row && row.cells[s.at - 1] === 'F';
-    } else { i = c.inst; x = c.x; }
-    const body = !i ? '<p class="empty">Empty</p>'
-      : `<p class="mono">${esc(i.shown)}</p><p class="dim">${esc(x || 'FD'.includes(stage) ? doing(stage, i, x, stalled) : '')}</p>`;
-    return `<div><h3 class="st ${stage}">${NAMES[stage]}</h3>${body}</div>`;
-  });
-  $('stages').innerHTML = cards.join('');
-  $('sig').innerHTML = s.cpu === 'pipe' ? '' : Object.entries(c.signals).map(([k, v]) => `<span>${k} <b>${esc(v)}</b></span>`).join('');
+  if (s.cpu !== 'pipe') return { inst: c.inst, x: c.x, id: s.at - 1 };
+  const row = pipe.rows[c.slots[stage]];
+  if (!row) return null;
+  const stalled = stage === 'D' ? c.notes.some(n => n.type === 'stall') : stage === 'F' && row.cells[s.at - 1] === 'F';
+  return { inst: row.inst, x: row.x, id: row.id, stalled };
+}
+// The chosen stage, or X, where the work happens, or the next best one
+const chosen = () => [pick, 'X', 'D', 'F', 'M', 'W'].find(k => k && inStage(k));
+
+function drawLook() {
+  const now = chosen();
+  $('pick').innerHTML = Object.keys(NAMES).map(k => `<button class="st ${k}" data-k="${k}" aria-label="${NAMES[k]}" aria-pressed="${k === now}"${inStage(k) ? '' : ' disabled'}>${k}</button>`).join('');
+  const { inst, x, stalled } = inStage(now);
+  $('said').innerHTML = `<b>${esc(inst.shown)}</b> <span class="dim">in ${NAMES[now].slice(2)}</span><br>${esc(doing(now, inst, x, stalled))}`;
 }
 
-const LABEL = { stall: 'Stall.', forward: 'Forwarding.', flush: 'Flush.', regfile: 'Same cycle.' };
+// One short sentence per event. The full story is under Details.
+function brief(n) {
+  const name = id => pipe.rows[id].inst.shown.split(' ')[0], me = name(n.row), it = n.from === undefined ? '' : name(n.from), reg = ABI[n.reg];
+  if (n.type === 'stall') return `${me} waits 1 cycle: ${it} doesn't have ${reg} ready yet.`;
+  if (n.type === 'forward') return `${me} gets ${reg} straight from ${it}.`;
+  if (n.type === 'regfile') return `${me} reads ${reg} just as ${it} writes it.`;
+  if (pipe.rows[n.row].x.stop) return 'The program stops here.';
+  const lost = pipe.rows.filter(r => r.killedAt === s.at + 1).length;
+  return `${me} jumps, so ${lost ? `${lost} wrong instruction${lost > 1 ? 's are' : ' is'} thrown away` : '2 cycles are lost'}.`;
+}
 function drawNotes() {
-  const c = run().cycles[s.at - 1], failed = run().error && s.at === total();
-  const items = (c.notes || []).map(n => `<p><b>${LABEL[n.type]}</b> ${esc(n.text)}${n.path ? ` <span class="dim">(${n.path}, rule ${n.rule})</span>` : ''}</p>`);
-  if (failed) items.push(`<p><b>Stopped.</b> ${esc(run().error)}</p>`);
-  if (!items.length) items.push(`<p class="quiet">${s.cpu === 'pipe' ? 'No hazards in this cycle.' : 'One instruction goes through all five steps in a single, long cycle. The control signals are below.'}</p>`);
-  $('whyh').textContent = s.cpu === 'pipe' ? `Why? Cycle ${s.at}` : `Cycle ${s.at}`;
-  $('notes').innerHTML = items.join('');
+  const c = run().cycles[s.at - 1], notes = c.notes || [];
+  const lines = [...new Set(notes.map(brief))].map(t => `<p>${esc(t)}</p>`);
+  if (run().error && s.at === total()) lines.push(`<p>Stopped. ${esc(run().error)}</p>`);
+  $('notes').innerHTML = lines.join('') || `<p class="quiet">${s.cpu === 'pipe' ? 'Everything flows. No waiting in this cycle.' : 'One instruction does all five steps in one long cycle.'}</p>`;
+  $('more').hidden = s.cpu === 'pipe' && !notes.length;
+  $('more').querySelector('summary').textContent = s.cpu === 'pipe' ? 'Details' : 'Control signals';
+  $('full').innerHTML = notes.map(n => `<p>${esc(n.text)}${n.path ? ` <span class="dim">(${n.path}, rule ${n.rule})</span>` : ''}</p>`).join('');
+  $('sig').innerHTML = s.cpu === 'pipe' ? '' : Object.entries(c.signals).map(([k, v]) => `<span>${k} <b>${esc(v)}</b></span>`).join('');
 }
 
 // ---- The timeline: instructions down, clock cycles across ----
 function drawGrid() {
   const grid = $('grid'), wide = grid.clientWidth || 600, phone = wide < 520;
-  const name = phone ? 118 : 200, col = s.cpu === 'pipe' ? (phone ? 34 : 44) : (phone ? 62 : 96);
-  const cols = Math.max(4, Math.floor((wide - 20 - name) / col)), ROWS = Math.min(phone ? 7 : 9, Math.max(4, s.cpu === 'pipe' ? pipe.rows.length : one.cycles.length));
+  const name = phone ? 118 : 190, col = s.cpu === 'pipe' ? (phone ? 34 : 50) : (phone ? 62 : 104), pad = phone ? 10 : 14, H = 42;
+  const look = s.cpu === 'pipe' ? inStage(chosen()).id : -1;
+  const cols = Math.max(4, Math.floor((wide - 2 * pad - name) / col)), ROWS = Math.min(phone ? 6 : 8, Math.max(4, s.cpu === 'pipe' ? pipe.rows.length : one.cycles.length));
   const from = Math.max(1, Math.min(s.at - Math.ceil(cols * .75), total() - cols + 1)), to = from + cols - 1;
   let rows;
   if (s.cpu === 'pipe') {
     rows = pipe.rows.filter(r => { const k = Object.keys(r.cells).map(Number); return k[0] <= s.at && k[k.length - 1] >= from; }).slice(-ROWS);
   } else rows = one.cycles.map((c, n) => ({ id: n, inst: c.inst, cells: { [n + 1]: 'all' } })).slice(Math.max(0, s.at - Math.min(ROWS, cols)), s.at);
   grid.style.gridTemplateColumns = `${name}px repeat(${cols}, minmax(0, 1fr))`;
-  grid.style.minHeight = `${20 + 34 * (ROWS + 1)}px`;
+  grid.style.minHeight = `${2 * pad + H * (ROWS + 1)}px`;
   let html = `<div class="now" style="grid-area:1/${s.at - from + 2}/${rows.length + 2}/auto"></div><div class="dim" style="grid-area:1/1">Cycle</div>`;
   for (let c = from; c <= to; c++) html += `<div class="c${c === s.at ? ' on' : ''}" style="grid-area:1/${c - from + 2}">${c <= total() ? c : ''}</div>`;
   rows.forEach((r, n) => {
@@ -190,13 +206,13 @@ function drawGrid() {
       if (c < from || c > to || c > s.at) continue;
       const held = r.cells[c + 1] === stage && c + 1 <= s.at || r.cells[c - 1] === stage;
       const stall = held && r.cells[c - 1] === stage;
-      const cls = stage === 'all' ? 'X' : stage, text = stage === 'x' ? 'nop' : stage === 'all' ? 'F D X M W' : stage;
+      const cls = stage === 'all' ? 'whole' : stage, text = stage === 'x' ? 'nop' : stage === 'all' ? 'F D X M W' : stage;
       const say = stage === 'x' ? 'thrown away' : stage === 'all' ? 'all five steps' : NAMES[stage];
-      html += `<button class="st ${cls}${c === s.at ? ' on' : ''}${stall ? ' stall' : ''}" data-c="${c}" style="--k:var(--${cls});grid-area:${n + 2}/${c - from + 2}${stage === 'all' ? ';background:var(--ink);color:var(--bg);font-size:' + (phone ? 10 : 13) + 'px' : ''}" aria-label="${esc(r.inst.shown)}, cycle ${c}, ${say}" tabindex="-1">${text}</button>`;
+      html += `<button class="st ${cls}${c === s.at ? ' on' : ''}${stall ? ' stall' : ''}${c === s.at && r.id === look ? ' sel' : ''}" data-c="${c}" data-k="${stage}" style="--k:var(--${cls});grid-area:${n + 2}/${c - from + 2}" aria-label="${esc(r.inst.shown)}, cycle ${c}, ${say}" tabindex="-1">${text}</button>`;
     }
   });
   // Arrows for values that travel in this cycle
-  const w = (wide - 20 - name) / cols, x = 10 + name + (s.at - from + 1) * w - 5;
+  const w = (wide - 2 * pad - name) / cols, x = pad + name + (s.at - from + 1) * w - 4;
   let arrows = '';
   const seen = new Set();
   for (const n of s.cpu === 'pipe' ? pipe.cycles[s.at - 1].notes : []) {
@@ -204,7 +220,7 @@ function drawGrid() {
     seen.add(n.from + ':' + n.row);
     const a = rows.findIndex(r => r.id === n.from), b = rows.findIndex(r => r.id === n.row);
     if (a < 0 || b < 0) continue;
-    const y1 = 10 + 34 * (a + 1) + 17, y2 = 10 + 34 * (b + 1) + 17, d = x + 6 + 7 * (seen.size - 1);
+    const y1 = pad + H * (a + 1.5), y2 = pad + H * (b + 1.5), d = x + 6 + 7 * (seen.size - 1);
     arrows += `<path d="M${x} ${y1}H${d + 6}V${y2}H${x + 5}" fill="none" stroke="var(--ink)" stroke-width="2.5"/><path d="M${x - 1} ${y2}l9 -5v10z" fill="var(--ink)"/>`;
   }
   grid.innerHTML = html + (arrows ? `<svg aria-hidden="true">${arrows}</svg>` : '');
@@ -222,17 +238,21 @@ function drawState() {
     if (o) out += o;
   }
   const c = cycles[s.at - 1];
-  $('rg').className = s.hex ? 'hex' : '';
-  $('rg').innerHTML = ABI.map((n, i) => `<div class="${c.reg?.reg === i ? 'hot' : regs[i] ? '' : 'zero'}" title="x${i}"><span>${n}</span><span>${num(regs[i])}</span></div>`).join('');
+  // Only what the program touches, unless the reader wants all 32
+  const used = new Set(prog.insts.flatMap(i => [i.writes, ...i.uses]));
+  const shown = ABI.map((_, i) => i).filter(i => s.all || (i && used.has(i)));
+  $('rg').className = s.hex || shown.some(i => isAddress(regs[i])) && !s.all ? 'wide' : '';
+  $('rg').innerHTML = shown.map(i => `<div class="${c.reg?.reg === i ? 'hot' : ''}" title="x${i}"><span>${ABI[i]}</span><span>${num(regs[i])}</span></div>`).join('') || '<p class="dim">None used.</p>';
   const words = new Set([...prog.data.map(([a]) => a - a % 4), ...[...stack].map(a => a >>> 0)]);
   const list = [...words].sort((a, b) => a - b).slice(0, 200);
   const hot = c.mem ? (c.mem.at & ~3) >>> 0 : -1;
-  $('mem').innerHTML = list.length ? list.map(a => {
+  $('memory').hidden = !list.length;
+  $('mem').innerHTML = list.map(a => {
     const v = [3, 2, 1, 0].reduce((t, k) => t << 8 | (mem.get(a + k) || 0), 0);
     return `<div class="${a === hot ? 'hot' : ''}"><span class="dim">${hex(a)}</span><span>${num(v)}</span></div>`;
-  }).join('') : '<p class="dim">Nothing stored yet.</p>';
-  $('out').textContent = out || 'Nothing printed yet.';
-  $('out').classList.toggle('dim', !out);
+  }).join('');
+  $('output').hidden = !out;
+  $('out').textContent = out;
 }
 
 function drawGutter() {
@@ -241,16 +261,18 @@ function drawGutter() {
     if (s.cpu === 'pipe') for (const [stage, id] of Object.entries(pipe.cycles[s.at - 1].slots)) { if (id !== null) (at[pipe.rows[id].inst.line] ??= []).push(stage); }
     else at[one.cycles[s.at - 1].inst.line] = ['*'];
   }
+  // A stage letter takes the place of the line number, so nothing shifts
   $('gut').innerHTML = s.src.split('\n').map((_, n) => {
-    const tags = (at[n + 1] || []).slice(-2).map(t => t === '*' ? '<span class="st" style="background:var(--ink);color:var(--bg)">▸</span>' : `<span class="st ${t}">${t}</span>`).join('');
-    return `<div class="${bad === n + 1 ? 'bad' : ''}">${tags}<span>${(at[n + 1] || []).length > 1 ? '' : n + 1}</span></div>`;
+    const t = (at[n + 1] || []).at(-1);
+    return `<div class="${bad === n + 1 ? 'bad' : ''}">${!t ? n + 1 : t === '*' ? '<span class="st" style="background:var(--ink);color:var(--bg)">▸</span>' : `<span class="st ${t}">${t}</span>`}</div>`;
   }).join('');
+  $('ed').style.height = `${Math.min(430, Math.max(8, s.src.split('\n').length + 1) * 22 + 22)}px`;
   $('gut').scrollTop = $('src').scrollTop;
 }
 
 function drawTimes() {
   const a = one.stats.cycles, b = pipe.stats, ta = a * .8, tb = b.cycles * .2, most = Math.max(ta, tb);
-  const bar = (label, t, cycles, ps, me) => `<div class="${me ? 'me' : ''}"><span>${label}</span><span class="b"><i style="width:${(t / most * 62).toFixed(1)}%"></i><span>${t.toFixed(1)} ns</span> ${cycles} cycles of ${ps} ps</span></div>`;
+  const bar = (label, t, cycles, ps, me) => `<div class="${me ? 'me' : ''}"><span>${label}</span><span class="b"><i style="width:${(t / most * 55).toFixed(1)}%"></i><b>${t.toFixed(1)} ns</b> <span class="dim">${cycles} × ${ps} ps</span></span></div>`;
   $('bars').innerHTML = bar('Single-cycle', ta, a, 800, s.cpu !== 'pipe') + bar('Pipeline', tb, b.cycles, 200, s.cpu === 'pipe');
   if (one.error || pipe.error) { $('sum').textContent = 'The program did not finish, so these times are only partial.'; return; }
   const jumps = b.cycles - b.instructions - 4 - b.stalls;
@@ -260,20 +282,25 @@ function drawTimes() {
 function draw() {
   $('single').setAttribute('aria-pressed', s.cpu !== 'pipe');
   $('pipe').setAttribute('aria-pressed', s.cpu === 'pipe');
-  $('fwd').setAttribute('aria-pressed', s.fwd);
+  $('fwd').setAttribute('aria-checked', s.fwd);
+  $('fwd').querySelector('b').textContent = s.fwd ? 'on' : 'off';
   $('fwd').hidden = s.cpu !== 'pipe';
-  $('base').textContent = s.hex ? 'Decimal' : 'Hex';
+  $('base').checked = s.hex;
+  $('all').textContent = s.all ? 'Show fewer' : 'Show all';
+  $('more').open = s.more;
   const ready = prog && run().cycles.length > 0;
-  for (const id of ['first', 'back', 'step', 'play', 'last', 'cycle']) $(id).disabled = !ready;
-  for (const id of ['run', 'why', 'regs', 'time']) $(id).style.opacity = prog ? '' : .45;
+  for (const id of ['back', 'step', 'play', 'cycle']) $(id).disabled = !ready;
+  for (const id of ['run', 'regs', 'memory', 'output']) $(id).style.opacity = prog ? '' : .45;
   if (ready) {
     s.at = Math.min(s.at, total());
     $('cycle').max = total();
     $('cycle').value = s.at;
     $('now').textContent = `Cycle ${s.at} of ${total()}`;
-    $('back').disabled = $('first').disabled = s.at === 1;
-    $('step').disabled = $('last').disabled = s.at === total();
-    drawGrid(); drawNotes(); drawStages(); drawState(); drawTimes();
+    $('hint').hidden = s.started;
+    $('time').hidden = s.at !== total();
+    $('back').disabled = s.at === 1;
+    $('step').disabled = s.at === total();
+    drawGrid(); drawNotes(); drawLook(); drawState(); drawTimes();
   }
   drawGutter();
 }
@@ -284,6 +311,7 @@ const pickExample = () => { const i = EXAMPLES.findIndex(e => e[2] === s.src); $
 $('example').onchange = e => {
   const ex = EXAMPLES[e.target.value];
   if (!ex) return pickExample();
+  pick = null;
   Object.assign(s, { src: ex[2], at: s.cpu === 'pipe' ? ex[1] : 1 });
   $('src').value = s.src; $('src').scrollTop = 0;
   compile(); store();
@@ -300,11 +328,13 @@ const cpu = name => () => { if (s.cpu === name) return; stop(); s.cpu = name; s.
 $('single').onclick = cpu('single');
 $('pipe').onclick = cpu('pipe');
 $('fwd').onclick = () => { s.fwd = !s.fwd; compile(); store(); };
-$('base').onclick = () => { s.hex = !s.hex; draw(); store(); };
-$('first').onclick = () => { stop(); go(1); };
+$('base').onchange = e => { s.hex = e.target.checked; draw(); store(); };
+$('all').onclick = () => { s.all = !s.all; draw(); store(); };
+$('more').ontoggle = () => { s.more = $('more').open; store(); };
+$('pick').onclick = e => { const k = e.target.closest('[data-k]')?.dataset.k; if (!k) return; pick = k; draw(); $('pick').querySelector(`[data-k=${k}]`).focus(); };
+addEventListener('pointerdown', e => { if (!e.target.closest('#menu')) $('menu').open = false; });
 $('back').onclick = () => { stop(); go(s.at - 1); };
 $('step').onclick = () => { stop(); go(s.at + 1); };
-$('last').onclick = () => { stop(); go(total()); };
 $('cycle').oninput = e => { stop(); go(Number(e.target.value)); };
 $('play').onclick = () => {
   if (timer) return stop();
@@ -312,8 +342,9 @@ $('play').onclick = () => {
   $('play').textContent = 'Pause';
   timer = setInterval(() => go(s.at + 1), 800);
 };
-$('grid').onclick = e => { const c = e.target.closest('[data-c]'); if (c) { stop(); go(Number(c.dataset.c)); } };
+$('grid').onclick = e => { const c = e.target.closest('[data-c]'); if (c) { stop(); go(Number(c.dataset.c), NAMES[c.dataset.k] ? c.dataset.k : null); } };
 addEventListener('keydown', e => {
+  if (e.key === 'Escape') $('menu').open = false;
   if (e.target.matches('textarea, select, input') || e.ctrlKey || e.metaKey || e.altKey || !prog) return;
   if (e.key === 'ArrowRight') $('step').click();
   else if (e.key === 'ArrowLeft') $('back').click();

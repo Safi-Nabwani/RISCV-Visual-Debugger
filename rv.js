@@ -85,7 +85,9 @@ function assemble(source) {
     }
     if (!inText) fail('Instructions belong in the .text part');
     const args = rest.replace(/\(/g, ' ( ').replace(/\)/g, ' ) ').split(/[\s,]+/).filter(Boolean);
-    for (const [o, ...a] of expand(op, args, fail)) text.push({ op: o, args: a, line, shown: code.replace(/\s+/g, ' ') });
+    const parts = expand(op, args, fail);
+    // li and la can become two instructions; those are shown as what they really are
+    for (const [o, ...a] of parts) text.push({ op: o, args: a, line, shown: parts.length > 1 ? null : code.replace(/\s+/g, ' ') });
   });
 
   const value = (item, line) => {
@@ -191,6 +193,7 @@ function build({ op, args, line, shown }, addr, value) {
   }
   i.writes = 'RIHLJU'.includes(fmt) ? i.rd : 0; // 0 = writes nothing (x0 is never written)
   i.text = disassemble(i);
+  i.shown ??= i.text;
   i.word = encode(i);
   return i;
 }

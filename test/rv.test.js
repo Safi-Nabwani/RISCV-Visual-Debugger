@@ -130,6 +130,11 @@ test('strings, bytes, li and la', () => {
   assert.deepEqual(['t0', 't1', 't2', 't4', 't5', 't6'].map(n => reg(r, n)), [0x12345678, -1, -(2 ** 31), DATA, -1, 4095]);
 });
 
+test('la is shown as its two real instructions', () => {
+  const { insts } = assemble('.data\nv: .word 1\n.text\nla t0, v\nli t1, 5');
+  assert.deepEqual(insts.map(i => i.shown), ['auipc t0, 0x10000', 'addi t0, t0, 0', 'li t1, 5']);
+});
+
 test('helpful errors, with the line', () => {
   for (const [src, message, at] of [
     ['nop\nadd t0, t1', /needs 3 operands/, 2], ['addi t0, t0, 5000', /out of range/, 1], ['add t0, t1, q9', /not a register/, 1],
