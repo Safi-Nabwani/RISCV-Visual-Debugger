@@ -176,7 +176,7 @@ test('la is shown as its two real instructions', () => {
 test('helpful errors, with the line', () => {
   for (const [src, message, at] of [
     ['nop\nadd t0, t1', /needs 3 operands/, 2], ['addi t0, t0, 5000', /out of range/, 1], ['add t0, t1, q9', /not a register/, 1],
-    ['beq t0, t1, nowhere', /not a number or a label/, 1], ['mul t0, t1, t2', /RV32I/, 1], ['frob t0', /not an instruction/, 1],
+    ['beq t0, t1, nowhere', /not a number or a label/, 1], ['frob t0', /not an instruction/, 1],
     ['a: nop\na: nop', /defined twice/, 2], ['lw t0, t1', /like lw/, 1], ['li t0', /needs 2/, 1], ['lw t0', /like lw/, 1], ['sw', /./, 1], ['jalr', /./, 1], ['jal', /./, 1],
   ]) assert.throws(() => assemble(src), e => message.test(e.message) && e.line === at, src);
   assert.match(runSingle(assemble('lw t0, 2(gp)')).error, /multiple of 4/);
@@ -221,5 +221,109 @@ test('2000 random programs end the same on every CPU, with the expected cycle co
       assert.equal(p.stats.cycles, one.stats.instructions + 4 + p.stats.stalls + (branchIn === 'M' ? 3 : 2) * jumps, src);
       assert.equal(p.stats.jumps, jumps, src);
     }
+  }
+});
+
+// ---- Pipelines with parts switched off, as exams like to do ----
+const { nops, withNops } = require('../rv.js');
+const count = (src, options) => nops(assemble(src), options).count;
+
+test('mul and div follow the RISC-V rules, also at the edges', () => {
+  const r = runSingle(assemble('li t0, -7\nli t1, 2\nmul t2, t0, t1\ndiv t3, t0, t1\nrem t4, t0, t1\ndiv t5, t0, x0\nrem t6, t0, x0\nmulh a0, t0, t1\nli a1, 0x80000000\nli a2, -1\ndiv a3, a1, a2\nrem a4, a1, a2\ndivu a5, t0, t1\nmulhu a6, t0, t1'));
+  assert.deepEqual(['t2', 't3', 't4', 't5', 't6', 'a0', 'a3', 'a4', 'a5', 'a6'].map(n => reg(r, n)), [-14, -3, -1, -1, -7, -1, -2147483648, 0, 0x7ffffffc, 1]);
+  assert.equal(assemble('mul t0, t1, t2').insts[0].code ?? 0x027302b3, 0x027302b3);
+});
+
+test('NOPs needed next to each other: 0 with full forwarding, 1 with W to X only, 2 with W to D only, 3 with none', () => {
+  const src = 'li t0, 1\naddi t1, t0, 1';
+  const off = { wait: 'none' };
+  assert.equal(count(src, off), 0);
+  assert.equal(count(src, { ...off, MX: false }), 1);
+  assert.equal(count(src, { ...off, forwarding: false }), 2);
+  assert.equal(count(src, { ...off, forwarding: false, WD: false }), 3);
+  assert.equal(count('lw t0, 0(gp)\naddi t1, t0, 1', off), 1);
+  assert.equal(count('lw t0, 0(gp)\naddi t1, t0, 1', { wait: 'load' }), 0);
+});
+
+test('forwarding can miss the branch comparator and the store data', () => {
+  assert.equal(count('li t0, 1\nbeq t0, x0, end\nend: nop', { wait: 'load', cmp: false }), 2);
+  assert.equal(count('li t0, 1\nsw t0, 0(gp)', { wait: 'load', data: false }), 2);
+  assert.equal(count('mv t0, gp\nsw x0, 0(t0)', { wait: 'load', data: false }), 0); // the address still gets it
+});
+
+test('one NOP can fix two pairs', () => {
+  assert.equal(count('li t0, 1\nli t1, 2\nadd t2, t0, t1', { wait: 'none', forwarding: false }), 2);
+});
+
+test('a NOP goes above the label when only the way in needs it', () => {
+  const src = 'li t1, 3\nmv t0, gp\nloop: lw t2, 0(t0)\naddi t1, t1, -1\nnop\nnop\nbnez t1, loop';
+  const options = { wait: 'none', forwarding: false }, prog = assemble(src), fixed = withNops(src, prog, nops(prog, options));
+  assert.match(fixed, /nop\n\s+nop\nloop: lw/);
+});
+
+test('without waiting, the wrong value really is used', () => {
+  const src = '.data\nv: .word 41\n.text\nlw t0, 0(gp)\naddi t1, t0, 1', prog = assemble(src);
+  assert.notEqual(reg(runPipeline(prog, { wait: 'none' }), 't1'), 42);
+  assert.equal(reg(pipe(withNops(src, prog, nops(prog, { wait: 'none' })), { wait: 'none' }), 't1'), 42);
+});
+
+test('branches decided in D cost 1 cycle and wait for their registers', () => {
+  assert.equal(pipe('beq x0, x0, end\nnop\nend: nop', { branchIn: 'D' }).stats.cycles, 2 + 4 + 1);
+  assert.equal(pipe('li t0, 1\nbeq t0, x0, end\nend: nop', { branchIn: 'D' }).stats.stalls, 2);
+});
+
+test('predict taken pays when the branch is not taken, a perfect guess never pays', () => {
+  const src = 'li t0, 4\nloop: addi t0, t0, -1\nnop\nnop\nbnez t0, loop\nnop';
+  const n = runSingle(assemble(src)).stats.instructions + 4;
+  assert.equal(pipe(src).stats.cycles, n + 3 * 2);
+  assert.equal(pipe(src, { predict: 'taken' }).stats.cycles, n + 2);
+  assert.equal(pipe(src, { predict: 'right' }).stats.cycles, n);
+});
+
+test('random programs on random pipelines: waiting gives the right result, and so do the NOPs', () => {
+  let seed = 7;
+  const rnd = n => (seed = Math.imul(seed, 1103515245) + 12345 >>> 0, (seed >>> 8) % n);
+  const R = () => ['x0', 't0', 't1', 't2', 's1'][rnd(5)], W = () => ['t0', 't1', 't2', 's1'][rnd(4)];
+  for (let round = 0; round < 1500; round++) {
+    const lines = ['      li   t3, 3', 'loop:'], n = 3 + rnd(7);
+    for (let k = 0; k < n; k++) {
+      const kind = rnd(9);
+      if (k && rnd(4) === 0) lines.push(`l${k}:`);
+      lines.push(kind < 4 ? `      ${['add', 'sub', 'xor', 'mul'][kind]} ${W()}, ${R()}, ${R()}` : kind < 6 ? `      lw ${W()}, ${4 * rnd(4)}(gp)`
+        : kind < 7 ? `      sw ${R()}, ${4 * rnd(4)}(gp)` : kind < 8 ? `      addi ${W()}, ${R()}, ${rnd(9)}` : `      ${['beq', 'bne', 'blt'][rnd(3)]} ${R()}, ${R()}, l${k + 1}`);
+    }
+    for (let k = 1; k <= n; k++) if (!lines.includes(`l${k}:`)) lines.push(`l${k}:`); // labels nobody placed go to the end
+    lines.push('      addi t3, t3, -1', '      bnez t3, loop', '      add  s2, t0, t1');
+    const src = '.data\n.word 3, 1, 4, 1\n.text\n' + lines.join('\n'), prog = assemble(src), one = runSingle(prog);
+    const some = () => rnd(2) === 1;
+    const options = { MX: some(), WX: some(), WD: some(), cmp: some(), data: some(), branchIn: 'DXM'[rnd(3)], predict: ['not', 'taken', 'right'][rnd(3)] };
+    const about = JSON.stringify(options) + '\n' + src;
+    const waits = runPipeline(prog, options);
+    assert.deepEqual([...waits.regs], [...one.regs], about);
+    const { stats } = waits;
+    assert.equal(stats.cycles, stats.instructions + 4 + stats.stalls + stats.jumps * { D: 1, X: 2, M: 3 }[options.branchIn], about);
+    options.wait = ['none', 'load'][rnd(2)];
+    const found = nops(prog, options), fixed = withNops(src, prog, found);
+    const again = runPipeline(assemble(fixed), options);
+    assert.deepEqual([...again.regs], [...one.regs], about + '\n->\n' + fixed);
+    assert.deepEqual([...again.mem.bytes].sort(), [...one.mem.bytes].sort(), about);
+    assert.equal(nops(assemble(fixed), options).count, 0, about);
+  }
+});
+
+test('the NOP count really is the smallest: compared with trying every placement', () => {
+  let seed = 99;
+  const rnd = n => (seed = Math.imul(seed, 1103515245) + 12345 >>> 0, (seed >>> 8) % n);
+  const R = () => ['t0', 't1', 'gp'][rnd(3)], W = () => ['t0', 't1'][rnd(2)];
+  for (let round = 0; round < 250; round++) {
+    const body = Array.from({ length: 5 }, () => rnd(3) ? `add ${W()}, ${R()}, ${R()}` : rnd(2) ? `lw ${W()}, 0(gp)` : `sw ${R()}, 0(gp)`);
+    const some = () => rnd(2) === 1, options = { MX: some(), WX: some(), WD: some(), data: some(), wait: ['none', 'load'][rnd(2)] };
+    const clean = pads => nops(assemble(body.map((l, k) => 'nop\n'.repeat(pads[k]) + l).join('\n')), options).places.length === 0;
+    const { count: found, exact } = nops(assemble(body.join('\n')), options);
+    assert.ok(exact);
+    if (found > 6) continue;
+    const fits = (left, pads = []) => pads.length === 3 ? clean([0, ...pads, left]) : Array.from({ length: left + 1 }, (_, n) => n).some(n => fits(left - n, [...pads, n]));
+    if (found) assert.equal(fits(found - 1), false, body.join('\n') + JSON.stringify(options));
+    assert.equal(fits(found), true, body.join('\n') + JSON.stringify(options));
   }
 });

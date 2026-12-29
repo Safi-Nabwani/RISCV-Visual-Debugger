@@ -1,4 +1,4 @@
-// RISC-V core: assembler, single-cycle CPU and five-stage pipeline (RV32I).
+// RISC-V core: assembler, single-cycle CPU and five-stage pipeline (RV32I, plus mul and div).
 // Plain script: works in a page as window.RV and in Node through require().
 (function (root) {
 'use strict';
@@ -14,6 +14,7 @@ const hex = n => '0x' + (n >>> 0).toString(16).padStart(8, '0');
 const OPS = {
   add:['R',0x33,0,0], sub:['R',0x33,0,32], sll:['R',0x33,1,0], slt:['R',0x33,2,0], sltu:['R',0x33,3,0],
   xor:['R',0x33,4,0], srl:['R',0x33,5,0], sra:['R',0x33,5,32], or:['R',0x33,6,0], and:['R',0x33,7,0],
+  mul:['R',0x33,0,1], mulh:['R',0x33,1,1], mulhu:['R',0x33,3,1], div:['R',0x33,4,1], divu:['R',0x33,5,1], rem:['R',0x33,6,1], remu:['R',0x33,7,1],
   addi:['I',0x13,0], slti:['I',0x13,2], sltiu:['I',0x13,3], xori:['I',0x13,4], ori:['I',0x13,6], andi:['I',0x13,7],
   slli:['H',0x13,1,0], srli:['H',0x13,5,0], srai:['H',0x13,5,32],
   lb:['L',0x03,0], lh:['L',0x03,1], lw:['L',0x03,2], lbu:['L',0x03,4], lhu:['L',0x03,5],
@@ -143,7 +144,7 @@ function expand(op, a, fail) {
       return lo ? [['lui', a[0], String(hi)], ['addi', a[0], a[0], String(lo)]] : [['lui', a[0], String(hi)]];
     }
   }
-  if (!OPS[op]) fail(/^(mul|div|rem)/.test(op) ? `${op} is not part of RV32I, the set this CPU has` : `"${op}" is not an instruction this tool knows`);
+  if (!OPS[op]) fail(`"${op}" is not an instruction this tool knows`);
   return [[op, ...a]];
 }
 
@@ -224,6 +225,14 @@ function alu(op, a, b) {
     case 'xor': case 'xori': return a ^ b;
     case 'or': case 'ori': return a | b;
     case 'and': case 'andi': return a & b;
+    case 'mul': return Math.imul(a, b);
+    case 'mulh': return Number(BigInt(a) * BigInt(b) >> 32n);
+    case 'mulhu': return Number(BigInt(a >>> 0) * BigInt(b >>> 0) >> 32n) | 0;
+    // Dividing by zero does not fail in RISC-V: it gives -1, and the remainder is the first number
+    case 'div': return b ? a / b | 0 : -1;
+    case 'divu': return b ? (a >>> 0) / (b >>> 0) | 0 : -1;
+    case 'rem': return b ? a % b | 0 : a;
+    case 'remu': return b ? (a >>> 0) % (b >>> 0) | 0 : a;
     case 'lui': return b;
     default: return a + b | 0;
   }
@@ -398,19 +407,54 @@ function runMulti(prog) {
   return { cycles, rows, regs, mem, error, stats: { cycles: cycles.length, instructions: rows.length } };
 }
 
-// ---------------------------------------------------------------- Pipeline: F D X M W
-// branchIn: the stage that decides branches and jumps. X costs 2 cycles, M costs 3.
-function runPipeline(prog, { forwarding = true, branchIn = 'X' } = {}) {
-  const regs = freshRegs(), mem = new Memory(prog.data), rows = [], cycles = [];
+// ---------------------------------------------------------------- Pipeline
+// Exams change what the pipeline can do, so every part has its own switch:
+//   MX, WX, WD   values can go from M to X, from W to X, and from W to D (through the register file)
+//   cmp, data    forwarding also reaches the branch comparator, and the value that a store writes
+//   wait         the hazard unit holds instructions back: 'all' hazards, only after a 'load', or 'none'
+//   branchIn     the stage that decides jumps: D, X or M
+//   predict      what fetch assumes about a branch: 'not' taken, 'taken', or always 'right'
+function pipeline({ forwarding = true, ...rest } = {}) {
+  return { MX: forwarding, WX: forwarding, WD: true, cmp: true, data: true, wait: 'all', branchIn: 'X', predict: 'not', ...rest };
+}
+const COST = { D: 1, X: 2, M: 3 }; // cycles lost when the CPU fetched the wrong way
+const isJump = i => i.fmt === 'B' || i.fmt === 'J' || i.op === 'jalr';
+
+// Where an instruction uses a register it reads: in D ('early'), in the comparator, as store data, or in the ALU
+function useOf(i, second, p) {
+  if (p.branchIn === 'D' && isJump(i)) return 'early';
+  return i.fmt === 'B' ? 'cmp' : i.fmt === 'S' && second ? 'data' : 'alu';
+}
+// Every register the instruction needs, and how it uses it
+function needs(i, p) {
+  const list = [];
+  if (i.rs1 && i.uses.includes(i.rs1)) list.push({ reg: i.rs1, use: useOf(i, false, p) });
+  if (i.rs2 && i.uses.includes(i.rs2) && 'RSBE'.includes(i.fmt)) list.push({ reg: i.rs2, use: useOf(i, true, p) });
+  return list;
+}
+// Can a value arrive in time when its writer is `gap` cycles ahead of its reader?
+function arrives(gap, use, fromLoad, p) {
+  if (gap > 3) return true;
+  if (gap === 3) return p.WD;
+  if (use === 'early' || (use === 'cmp' && !p.cmp) || (use === 'data' && !p.data)) return false;
+  return gap === 2 ? p.WX : p.MX && !fromLoad;
+}
+
+function runPipeline(prog, options) {
+  const p = pipeline(options), regs = freshRegs(), mem = new Memory(prog.data), rows = [], cycles = [];
   let F = null, D = null, X = null, M = null, W = null, pc = 0, stopped = false, error = null;
   let stalls = 0, flushed = 0, retired = 0, jumps = 0;
+  let future = p.predict === 'right' ? runSingle(prog).cycles : null; // a perfect predictor knows the path
   const short = r => r.inst.shown.split(' ')[0];
 
   while (true) {
-    if (!F && !stopped && pc < prog.end) {
-      F = { id: rows.length, inst: prog.insts[pc / 4], cells: {}, killedAt: null, a: 0, b: 0, x: null };
+    if (!F && !stopped && prog.insts[pc / 4] && pc < prog.end) {
+      F = { id: rows.length, inst: prog.insts[pc / 4], cells: {}, killedAt: null, a: 0, b: 0, x: null, guess: null };
+      const i = F.inst;
+      if (future) F.guess = future[rows.length]?.x.target ?? null;
+      else if (p.predict === 'taken' && 'BJ'.includes(i.fmt)) F.guess = i.addr + i.imm;
       rows.push(F);
-      pc += 4;
+      pc = F.guess ?? pc + 4;
     }
     if (!F && !D && !X && !M && !W) break;
     if (retired >= LIMIT) { error = ENDLESS; break; }
@@ -424,86 +468,200 @@ function runPipeline(prog, { forwarding = true, branchIn = 'X' } = {}) {
     const note = (type, row, text, more) => now.notes.push({ type, row: row.id, text, ...more });
 
     let target = null, by = null, stall = false;
+    // The jump is known now. Was the right instruction fetched after it?
+    const decide = row => {
+      if (!isJump(row.inst)) return;
+      const to = row.x.target;
+      if (to !== null) checkTarget(prog, row.inst, to);
+      if (to !== row.guess) { by = row; target = to ?? row.inst.addr + 4; }
+    };
+    const save = () => { if (W && W.inst.writes) { regs[W.inst.rd] = W.x.wb; now.reg = { reg: W.inst.rd, value: W.x.wb }; } };
     try {
-      // W: write the register file in the first half of the cycle
-      if (W) {
-        retired++;
-        if (W.inst.writes) { regs[W.inst.rd] = W.x.wb; now.reg = { reg: W.inst.rd, value: W.x.wb }; }
-      }
+      if (W) retired++;
+      if (p.WD) save(); // the register file is written in the first half of the cycle
       // M: data memory
       if (M && isLoad(M.inst)) M.x.wb = mem.load(M.inst, M.x.alu);
       if (M && isStore(M.inst)) now.mem = mem.store(M.inst, M.x.alu, M.x.b);
-      if (branchIn === 'M' && M && M.x.target !== null) { by = M; target = M.x.target; checkTarget(prog, M.inst, target); }
+      if (p.branchIn === 'M' && M) decide(M);
       // X: forward, compute, decide branches. Skipped if a jump in M is about to throw it away
       if (X && target === null) {
-        const operand = (reg, read, which) => {
-          if (!forwarding || !reg || !X.inst.uses.includes(reg)) return read;
-          if (M && M.inst.writes === reg) {
+        const operand = (reg, read, second) => {
+          if (!reg || !X.inst.uses.includes(reg)) return read;
+          const use = useOf(X.inst, second, p), which = second ? 'b' : 'a';
+          if (arrives(1, use, false, p) && M && M.inst.writes === reg) {
+            if (isLoad(M.inst)) return M.x.alu; // too early: this is still the address
             note('forward', X, `${short(X)} takes ${ABI[reg]} straight from ${short(M)}, which just computed it. It isn't in the register file yet.`,
               { from: M.id, path: 'EX/MEM', rule: `1${which}`, reg });
             return M.x.wb;
           }
-          if (W && W.inst.writes === reg) {
+          if (arrives(2, use, false, p) && W && W.inst.writes === reg && !(M && M.inst.writes === reg)) {
             note('forward', X, `${short(X)} takes ${ABI[reg]} from ${short(W)}, which is only now writing it back. ${short(X)} read its registers a cycle too early.`,
               { from: W.id, path: 'MEM/WB', rule: `2${which}`, reg });
             return W.x.wb;
           }
           return read;
         };
-        X.a = operand(X.inst.rs1, X.a, 'a');
-        X.b = 'RSBE'.includes(X.inst.fmt) ? operand(X.inst.rs2, X.b, 'b') : X.b;
+        X.a = operand(X.inst.rs1, X.a, false);
+        X.b = 'RSBE'.includes(X.inst.fmt) ? operand(X.inst.rs2, X.b, true) : X.b;
         X.x = execute(X.inst, X.a, X.b, mem);
         now.out = X.x.out;
         if (X.x.stop) { stopped = true; by = X; target = prog.end; }
-        if (branchIn === 'X' && X.x.target !== null) { by = X; target = X.x.target; checkTarget(prog, X.inst, target); }
+        if (p.branchIn === 'X') decide(X);
       }
       // D: read registers, or wait for a value
       if (D) {
-        const waits = target === null && D.inst.uses.find(r => r &&
-          (forwarding ? X && isLoad(X.inst) && X.inst.writes === r
-            : (X && X.inst.writes === r) || (M && M.inst.writes === r)));
+        const writer = reg => [X, M, W].findIndex(r => r && r.inst.writes === reg); // the newest one
+        const late = target === null ? needs(D.inst, p).map(n => ({ ...n, gap: writer(n.reg) + 1 }))
+          .filter(n => n.gap && !arrives(n.gap, n.use, isLoad([X, M, W][n.gap - 1].inst), p)) : [];
+        const waits = p.wait === 'all' ? late[0] : p.wait === 'load' && X && isLoad(X.inst) ? late.find(n => n.gap === 1) : null;
         if (waits) {
           stall = true;
           stalls++;
           D.stalls = (D.stalls || 0) + 1;
-          const by = X && X.inst.writes === waits ? X : M;
-          note('stall', D, forwarding
-            ? `${short(D)} needs ${ABI[waits]}, but ${short(by)} only gets it from memory in M. Forwarding can't send a value back in time, so ${short(D)} waits 1 cycle.`
-            : `${short(D)} needs ${ABI[waits]}, but ${short(by)} hasn't written it back yet. With no forwarding, ${short(D)} waits in D until ${short(by)} reaches W.`,
-            { from: by.id, reg: waits });
+          const from = [X, M, W][waits.gap - 1], load = isLoad(from.inst), reg = ABI[waits.reg];
+          note('stall', D, waits.use === 'early' ? `${short(D)} compares its registers already in D, so it waits until ${short(from)} has written ${reg}.`
+            : load && waits.gap === 1 && p.WX ? `${short(D)} needs ${reg}, but ${short(from)} only gets it from memory in M. Forwarding can't send a value back in time, so ${short(D)} waits 1 cycle.`
+            : `${short(D)} needs ${reg}, but ${short(from)} hasn't written it back yet and no forwarding path brings it here. ${short(D)} waits in D.`,
+            { from: from.id, reg: waits.reg });
         } else {
           D.a = regs[D.inst.rs1];
           D.b = regs[D.inst.rs2];
-          const r = W && D.inst.uses.find(r => r && r === W.inst.writes);
+          for (const n of late) {
+            const from = [X, M, W][n.gap - 1];
+            note('stale', D, `${short(D)} needs the ${ABI[n.reg]} that ${short(from)} is still working on. No path brings it in time and this CPU doesn't wait, so ${short(D)} uses a wrong value. A NOP between them fixes it.`, { from: from.id, reg: n.reg });
+          }
+          const r = p.WD && W && D.inst.uses.find(r => r && r === W.inst.writes);
           if (r && target === null) note('regfile', D, `${short(D)} reads ${ABI[r]} in the same cycle that ${short(W)} writes it. The register file passes the new value through.`, { from: W.id, reg: r });
+          if (p.branchIn === 'D' && target === null && isJump(D.inst)) { D.x = execute(D.inst, D.a, D.b, mem); decide(D); }
         }
       }
+      if (!p.WD) save();
     } catch (e) { error = e.message; break; }
 
     // Clock edge: everyone moves on
+    const early = by !== null && by === D, late = by !== null && by === M;
     W = M;
     M = X;
     if (target !== null) {
-      const late = by === W, lost = [late && M, D, F].filter(Boolean); // W and M have just moved on
+      const lost = [late && M, !early && D, F].filter(Boolean); // M is the instruction that was in X
       for (const row of lost) {
         row.killedAt = c + 1; row.cells[c + 1] = 'x'; flushed++;
         stalls -= row.stalls || 0; // it waited, but the jump's lost cycles already cover that
       }
-      const names = lost.map(r => r.inst.shown).join(' and ');
+      const names = lost.map(r => r.inst.shown).join(' and '), cost = COST[p.branchIn];
       if (by.x.stop) { if (lost.length) note('flush', by, `The program stops here, so ${names} ${lost.length > 1 ? 'are' : 'is'} thrown away.`); }
-      else note('flush', by, `${short(by)} jumps to ${hex(target)}, and the CPU only acts on it in ${branchIn}. ` +
-        (lost.length ? `${names} ${lost.length > 1 ? 'were' : 'was'} fetched by mistake and become${lost.length > 1 ? '' : 's'} NOP${lost.length > 1 ? 's' : ''}. ` : '') + `Cost: ${late ? 3 : 2} cycles.`);
+      else note('flush', by, (by.x.target === null ? `${short(by)} doesn't jump, but the CPU had guessed that it would. It finds out in ${p.branchIn}. ` : `${short(by)} jumps to ${hex(target)}, and the CPU only acts on it in ${p.branchIn}. `) +
+        (lost.length ? `${names} ${lost.length > 1 ? 'were' : 'was'} fetched by mistake and become${lost.length > 1 ? '' : 's'} NOP${lost.length > 1 ? 's' : ''}. ` : '') + `Cost: ${cost} cycle${cost > 1 ? 's' : ''}.`);
       if (!by.x.stop) jumps++;
       if (late) M = null;
-      X = D = F = null;
+      X = early ? D : null;
+      D = F = null;
       pc = target;
+      future = null; // only wrong values can send a perfect predictor off its path
     } else if (stall) X = null;
     else { X = D; D = F; F = null; }
   }
   return { cycles, rows, regs, mem, error, stats: { cycles: cycles.length, instructions: retired, stalls, flushed, jumps } };
 }
 
-const RV = { ABI, DATA, STACK, hex, assemble, encode, runSingle, runMulti, runPipeline, STATES, path, AsmError };
+// ---------------------------------------------------------------- How many NOPs does the code need?
+// Follows the path the program really takes and finds the fewest NOPs, as written in the code,
+// that let every value arrive in time on this pipeline.
+function nops(prog, options) {
+  const p = pipeline(options), trace = runSingle(prog).cycles, rules = new Map();
+  if (p.wait === 'all') return { count: 0, exact: true, places: [] };
+  const step = trace.map((c, k) => {
+    if (!k) return null;
+    const { inst: was, x } = trace[k - 1], jumped = x.target !== null;
+    const wrong = !isJump(was) || p.predict === 'right' ? false : p.predict === 'taken' && was.op !== 'jalr' ? !jumped : jumped;
+    const held = p.wait === 'load' && isLoad(was) && was.writes && needs(c.inst, p).some(n => n.reg === was.writes);
+    return { at: c.inst.addr / 4, jumped, lost: wrong ? COST[p.branchIn] : 0, held };
+  });
+  trace.forEach(({ inst }, k) => {
+    for (const n of needs(inst, p)) for (let w = k - 1; w >= Math.max(0, k - 3); w--) if (trace[w].inst.writes === n.reg) {
+      const steps = step.slice(w + 1, k + 1), load = isLoad(trace[w].inst);
+      const key = JSON.stringify([steps, n.use, load, n.reg]);
+      if (!rules.has(key)) rules.set(key, { steps, use: n.use, load, reg: n.reg, from: trace[w].inst, to: inst });
+      break;
+    }
+  });
+  const all = [...rules.values()];
+  // extra: NOPs in front of each instruction. above: those that sit above the label, so a jump skips them
+  const gap = (r, extra, above) => r.steps.reduce((t, st) => {
+    const n = st.jumped && above?.has(st.at) ? 0 : extra.get(st.at) || 0;
+    return t + 1 + n + st.lost + (st.held && !n ? 1 : 0);
+  }, 0);
+  const broken = (extra, above) => all.filter(r => !arrives(gap(r, extra, above), r.use, r.load, p));
+  const plus = (extra, at, n = 1) => new Map(extra).set(at, (extra.get(at) || 0) + n);
+  const missing = (r, extra) => { let d = 1; const g = gap(r, extra); while (!arrives(g + d, r.use, r.load, p)) d++; return d; };
+
+  // A quick answer first: fix each broken pair right in front of its reader
+  let best = new Map(), bad;
+  while ((bad = broken(best)).length) best = plus(best, bad[0].steps.at(-1).at);
+  const size = m => [...m.values()].reduce((a, b) => a + b, 0);
+  // Then look for a smaller one. Any smaller answer adds a NOP somewhere inside each broken pair
+  let looks = 0, exact = true;
+  const seen = new Set();
+  const search = extra => {
+    if (looks++ > 60000) { exact = false; return; }
+    const id = [...extra].filter(([, n]) => n).sort((a, b) => a[0] - b[0]).join(';');
+    if (seen.has(id)) return;
+    seen.add(id);
+    const bad = broken(extra);
+    if (!bad.length) { if (size(extra) < size(best)) best = extra; return; }
+    // Pairs that share no gap each need their own NOPs
+    let least = 0;
+    const used = new Set();
+    for (const r of bad) {
+      if (r.steps.some(st => used.has(st.at))) continue;
+      r.steps.forEach(st => used.add(st.at));
+      const often = Math.max(...r.steps.map(st => r.steps.filter(o => o.at === st.at).length)); // a short loop passes a NOP more than once
+      least += Math.ceil(missing(r, extra) / often);
+    }
+    if (size(extra) + least >= size(best)) return;
+    const r = bad.reduce((a, b) => b.steps.length < a.steps.length ? b : a);
+    for (const at of new Set(r.steps.map(st => st.at).reverse())) search(plus(extra, at));
+  };
+  search(new Map());
+
+  const above = new Set();
+  for (const at of best.keys()) if (step.some(st => st && st.at === at && st.jumped)) { above.add(at); if (broken(best, above).length) above.delete(at); }
+  const places = [...best].filter(([, n]) => n).sort((a, b) => a[0] - b[0]).map(([at, n]) => {
+    const without = new Map(best); without.delete(at);
+    const why = broken(without, above).find(r => r.steps.some(st => st.at === at));
+    return { at, n, above: above.has(at), reg: why?.reg, from: why?.from, to: why?.to };
+  });
+  return { count: size(best), exact, places };
+}
+
+// The same code with those NOPs written in. Returns null if a place can't be written in the source
+function withNops(src, prog, { places }) {
+  const lines = src.split('\n'), first = new Map();
+  prog.insts.forEach((i, k) => { if (!first.has(i.line)) first.set(i.line, k); });
+  const label = /^\s*[A-Za-z_.$][\w.$]*\s*:/;
+  const code = l => l.replace(/#.*|\/\/.*/, '').trim();
+  for (const { at, n, above } of [...places].reverse()) {
+    const { line } = prog.insts[at], pad = Array(n).fill('      nop');
+    let row = line - 1;
+    if (first.get(line) !== at) { // inside la or li, which are really two instructions
+      const [hi, lo] = [prog.insts[at - 1], prog.insts[at]];
+      const value = (hi.op === 'auipc' ? hi.addr : 0) + (hi.imm << 12) + lo.imm | 0;
+      if (first.get(line) !== at - 1 || !'auipc lui'.includes(hi.op) || lo.op !== 'addi' || (hi.op === 'auipc' && value < DATA)) return null;
+      const upper = value + 0x800 >>> 12 & 0xfffff, head = lines[row].match(label)?.[0] ?? '     ', rd = ABI[hi.rd];
+      lines.splice(row, 1, `${head} lui  ${rd}, 0x${upper.toString(16)}  # ${code(lines[row].replace(label, ''))}`, ...pad, `      addi ${rd}, ${rd}, ${value << 20 >> 20}`);
+      continue;
+    }
+    const inline = lines[row].match(label);
+    if (above) {
+      if (!inline) while (row > 0 && !(label.test(lines[row]) && code(lines[row]).endsWith(':'))) row--;
+      lines.splice(row, 0, ...pad);
+    } else if (inline) lines.splice(row, 1, `${inline[0]} nop`, ...pad.slice(1), '     ' + lines[row].slice(inline[0].length));
+    else lines.splice(row, 0, ...pad);
+  }
+  return lines.join('\n');
+}
+
+const RV = { ABI, DATA, STACK, hex, assemble, encode, runSingle, runMulti, runPipeline, pipeline, COST, nops, withNops, STATES, path, AsmError };
 if (typeof module === 'object' && module.exports) module.exports = RV;
 else root.RV = RV;
 })(typeof self === 'object' ? self : this);
