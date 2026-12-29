@@ -50,3 +50,7 @@ Run them with `npm test`.
 - Multi-cycle CPU with its state machine
 - Animated datapath
 - Exam mode: predict the stalls, then check yourself
+
+## Credits
+
+Designed and directed by Safi Nabwani. Code written with [Claude](https://claude.ai), Anthropic's AI assistant.
