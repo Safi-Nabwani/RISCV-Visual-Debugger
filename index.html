@@ -69,7 +69,8 @@ main{display:grid;gap:16px;padding-top:0;grid-template-columns:minmax(0,350px) m
 #guide{position:fixed;inset:0;z-index:20}#spot{position:absolute;border-radius:18px;box-shadow:0 0 0 2px var(--accent),0 0 0 200vmax #07050cb8;transition:all .25s}
 #gcard{position:absolute;width:min(370px,calc(100vw - 24px));background:var(--up);border:1px solid #4a3c80;border-radius:16px;padding:18px 20px 14px;box-shadow:0 20px 60px #000c;transition:top .25s,left .25s}#gcard h2{font-size:20px;margin-bottom:6px}#gcard>div{display:flex;gap:8px;align-items:center;margin-top:16px}#gcount{margin-right:auto;color:var(--dim)}#gnext{background:var(--deep);border-color:#9a80fa;color:#fff;font-weight:600}
 #late{position:fixed;inset:auto 0 0;padding:14px;text-align:center;background:var(--tint)}
-@media(max-width:1000px){.cols,#time .cols{grid-template-columns:repeat(2,minmax(0,1fr))}#cpus button{grid-template-columns:1fr;padding:12px 14px}}
+@media(max-width:1000px){.cols,#time .cols{grid-template-columns:repeat(2,minmax(0,1fr))}}
+@media(max-width:1200px){#cpus button{grid-template-columns:1fr;padding:12px 14px}}
 @media(max-width:860px){main,#choose{grid-template-columns:minmax(0,1fr)}#run{order:-1}#choose{order:-2}}
 @media(max-width:680px){.cols,#time .cols{grid-template-columns:minmax(0,1fr)}#given input{width:92px}header p{display:none}#logo{width:42px;height:42px}}
 @media(max-width:560px){.card{padding:14px}.band{padding:0 14px}#cpus small{display:none}#cpus button{min-height:80px;padding:10px;gap:6px;justify-items:center;text-align:center}#cpus b{font-size:14px}#cpus svg{width:44px;height:32px}#stats{grid-template-columns:repeat(2,minmax(0,1fr))}#play{width:64px}.ctl{flex-wrap:wrap}.ctl input{flex:1 1 100%;order:9}#now{margin-left:auto}#grid{padding:10px}button{padding:0 11px}#step{padding:0 22px}#grid button.whole{font-size:10px;letter-spacing:-.06em}#time table{font-size:13px}#time td,#time th{padding-right:6px}#time td:nth-child(4){width:30%}}
