@@ -1,0 +1,92 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>RISC-V visual debugger</title>
+<meta name="claude:search" content="An interactive RISC-V simulator for learning how a CPU runs code. Write RV32I assembly, step forward and back one clock cycle at a time, and compare a single-cycle CPU with a five-stage pipeline. Coloured stage blocks show stalls, forwarding and flushes with a plain explanation of each. Also known as a pipeline visualizer or assembly simulator, similar to Ripes or Venus.">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;600&family=Schibsted+Grotesk:wght@400;600;800&display=swap">
+<style>
+:root{color-scheme:light dark;--bg:light-dark(#fff,#121212);--soft:light-dark(#f1f0ee,#1d1d1e);--ink:light-dark(#141414,#f0efed);--dim:light-dark(#5b5a57,#aaa8a4);--line:light-dark(#d6d4d0,#383838);--mark:light-dark(#ffe9a8,#4d3d0c);
+--F:#1c62d1;--D:#a05c00;--X:#c42e1c;--M:#7438bd;--W:#0b7461;--mono:'JetBrains Mono',ui-monospace,Consolas,monospace}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 'Schibsted Grotesk',system-ui,sans-serif;overflow-x:clip}
+h1{font-size:clamp(24px,3vw,34px);line-height:1.05;font-weight:800;margin:0}h2{font-size:17px;font-weight:800;margin:0 0 10px}p{margin:0}
+button,select,textarea{font:inherit;color:inherit}button,select{height:44px;border:1px solid var(--line);background:var(--bg);border-radius:6px;padding:0 14px;cursor:pointer}
+button:hover{background:var(--soft)}button:disabled{color:var(--dim);cursor:default}button[aria-pressed=true]{background:var(--ink);color:var(--bg);border-color:var(--ink)}
+:focus-visible{outline:3px solid var(--F);outline-offset:2px}.mono{font-family:var(--mono)}.dim{color:var(--dim)}
+.st{display:grid;place-items:center;color:#fff;font:600 15px var(--mono);border-radius:4px}
+.F{background:var(--F)}.D{background:var(--D)}.X{background:var(--X)}.M{background:var(--M)}.W{background:var(--W)}
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+</style></head><body>
+<style>
+header,main,footer{max-width:1440px;margin:auto;padding:16px max(16px,2vw)}
+header{display:flex;flex-wrap:wrap;gap:12px 20px;align-items:center;justify-content:space-between}
+.set{display:flex;flex-wrap:wrap;gap:10px;align-items:center}.seg{display:flex}.seg button{border-radius:0;margin-left:-1px}.seg button:first-child{border-radius:6px 0 0 6px;margin:0}.seg button:last-child{border-radius:0 6px 6px 0}
+main{display:grid;gap:22px;padding-top:0;grid-template-columns:minmax(0,320px) minmax(0,1fr) minmax(0,270px);grid-template-areas:"code run regs" "code why regs" "time time regs"}
+#code{grid-area:code}#run{grid-area:run}#why{grid-area:why}#regs{grid-area:regs}#time{grid-area:time}
+@media(max-width:1100px){main{grid-template-columns:minmax(0,1fr) minmax(0,1fr);grid-template-areas:"run run" "why why" "code regs" "time time"}}
+@media(max-width:640px){main{grid-template-columns:minmax(0,1fr);grid-template-areas:"run" "why" "code" "regs" "time"}button{padding:0 11px}}
+</style>
+<header><h1>RISC-V visual debugger</h1>
+<div class="set">
+<select id="example" aria-label="Example program"></select>
+<div class="seg" role="group" aria-label="CPU"><button id="single">Single-cycle</button><button id="pipe">Pipeline</button></div>
+<button id="fwd" title="Send results straight to the next instruction">Forwarding</button>
+</div></header>
+<main>
+<style>
+#run{border-top:3px solid var(--ink);padding-top:12px}
+.ctl{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-bottom:12px}#step{background:var(--ink);color:var(--bg);border-color:var(--ink);font-weight:600}#now{font-weight:800;font-size:19px;margin-left:auto}
+input[type=range]{width:100%;height:28px;margin:0 0 8px;accent-color:var(--ink)}
+#grid{position:relative;display:grid;align-content:start;background:var(--soft);border-radius:8px;padding:10px;overflow:hidden;font:14px var(--mono)}
+#grid>*{height:34px;line-height:34px}#grid .c{text-align:center;color:var(--dim);font-size:13px}#grid .c.on{color:var(--ink);font-weight:600}
+#grid .n{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;padding-right:10px}#grid .n.dead{text-decoration:line-through;color:var(--dim)}
+#grid button{height:30px;margin:2px;padding:0;border:0;line-height:30px;width:auto;opacity:.5}#grid button.on{opacity:1}#grid button:hover{opacity:1}
+#grid button.F{background:var(--F)}#grid button.D{background:var(--D)}#grid button.X{background:var(--X)}#grid button.M{background:var(--M)}#grid button.W{background:var(--W)}
+#grid button.x{background:none;color:var(--dim);border:1px dashed var(--dim);font-size:11px;font-weight:400}#grid button.stall{background:repeating-linear-gradient(135deg,var(--k) 0 5px,color-mix(in srgb,var(--k),#fff 28%) 5px 10px)}
+#grid .now{background:light-dark(#0000000f,#ffffff14);height:auto;border-radius:6px}#grid svg{position:absolute;inset:0;width:100%;height:100%;pointer-events:none}
+</style>
+<section id="run" aria-label="Run">
+<div class="ctl"><button id="first" aria-label="Back to the first cycle">Restart</button><button id="back">Back</button><button id="step">Step</button><button id="play">Play</button><button id="last">End</button><span id="now"></span></div>
+<input type="range" id="cycle" min="1" value="1" aria-label="Clock cycle">
+<div id="grid"></div>
+</section>
+<style>
+#notes{display:grid;gap:8px;margin-bottom:14px}#notes p{background:var(--mark);padding:10px 14px;border-radius:6px;max-width:80ch}#notes p.quiet{background:none;padding:0;color:var(--dim)}#notes b{font-weight:800}
+#stages{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:8px}#stages div{border:1px solid var(--line);border-radius:8px;overflow:hidden;font-size:14px;min-height:128px}#stages h3{margin:0;padding:5px 10px;border-radius:0;display:block;font:600 14px 'Schibsted Grotesk',sans-serif}#stages p{padding:7px 10px 0;overflow-wrap:anywhere}#stages .empty{color:var(--dim)}
+@media(max-width:760px){#stages{grid-template-columns:minmax(0,1fr)}#stages div{min-height:0;display:grid;grid-template-columns:96px 1fr;}#stages h3{grid-row:span 2}#stages p{padding:5px 10px}}
+#sig{display:flex;flex-wrap:wrap;gap:6px;margin-top:14px}#sig span{border:1px solid var(--line);border-radius:6px;padding:3px 9px;font:14px var(--mono)}#sig b{font-weight:600}
+</style>
+<section id="why"><h2 id="whyh">Why?</h2><div id="notes" aria-live="polite"></div><div id="stages"></div><div id="sig"></div></section>
+<style>
+#ed{display:grid;grid-template-columns:58px 1fr;border:1px solid var(--line);border-radius:8px;overflow:hidden;height:430px;background:var(--soft)}#ed:focus-within{outline:3px solid var(--F)}
+#gut{overflow:hidden;text-align:right;color:var(--dim);font:14px/22px var(--mono);padding:10px 0}#gut div{height:22px;display:flex;justify-content:flex-end;gap:4px;padding-right:8px}#gut .st{width:18px;height:18px;margin:2px 0;font-size:12px}#gut .bad{color:#fff;background:var(--X)}
+#src{resize:none;border:0;outline:0;background:var(--bg);font:14px/22px var(--mono);padding:10px;white-space:pre;overflow:auto;tab-size:4}@media(pointer:coarse){#src{font-size:16px}}
+#err{color:light-dark(#b3200f,#ff9a8b);font-weight:600;padding-top:8px}#outbox{margin-top:14px}#out{background:var(--soft);border-radius:6px;padding:8px 12px;margin:0;font:14px/1.5 var(--mono);min-height:38px;white-space:pre-wrap;overflow-wrap:anywhere}
+</style>
+<section id="code"><h2><label for="src">Program</label></h2><div id="ed"><div id="gut" aria-hidden="true"></div><textarea id="src" spellcheck="false" autocapitalize="off" autocomplete="off" aria-describedby="err"></textarea></div><p id="err" role="alert"></p>
+<div id="outbox"><h2>Output</h2><pre id="out"></pre></div></section>
+<style>
+#regs .top{display:flex;justify-content:space-between;align-items:center;margin-bottom:8px}#regs .top h2{margin:0}#regs .top button{height:36px}
+#rg{display:grid;grid-template-columns:1fr 1fr;gap:0 14px;font:13px/25px var(--mono)}#rg div,#mem div{display:flex;justify-content:space-between;border-bottom:1px solid var(--line);padding:0 4px;gap:6px}#rg .hot,#mem .hot{background:var(--mark);font-weight:600}#rg .zero span+span{color:var(--dim)}
+#rg.hex{grid-template-columns:1fr}#mem{font:13px/25px var(--mono);max-height:300px;overflow:auto}#regs h2.m{margin-top:20px}
+</style>
+<section id="regs"><div class="top"><h2>Registers</h2><button id="base" aria-label="Show numbers in hexadecimal">Hex</button></div><div id="rg"></div><h2 class="m">Memory</h2><div id="mem" tabindex="0" role="region" aria-label="Memory"></div></section>
+<style>
+#time{border-top:1px solid var(--line);padding-top:16px}#bars{display:grid;gap:8px;margin-bottom:12px}#bars div{display:grid;grid-template-columns:110px 1fr;align-items:center;gap:10px}#bars i{display:block;height:30px;border-radius:4px;background:var(--dim);color:var(--bg);font-style:normal;white-space:nowrap;min-width:2px}#bars .me i{background:var(--ink)}#bars span span{font-weight:600}#bars .b{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+details{margin-top:14px}summary{cursor:pointer;font-weight:600;padding:8px 0}details li{margin:4px 0;max-width:75ch}
+</style>
+<section id="time"><h2>Same program, both CPUs</h2><div id="bars"></div><p id="sum"></p>
+<details><summary>Rules this CPU follows</summary><ul>
+<li>Stages are F (fetch), D (decode and read registers), X (ALU), M (memory) and W (write back).</li>
+<li>With forwarding, a load followed right away by an instruction that uses its value costs 1 stall. Without forwarding, neighbours wait until the value reaches W.</li>
+<li>Branches and jumps are decided in X. A taken one costs 2 cycles; an untaken one costs none.</li>
+<li>A register can be written and read in the same cycle.</li>
+<li>Instructions and data have separate memories, so they never compete.</li>
+<li>Times use 800 ps for a single-cycle clock and 200 ps for a pipeline clock.</li>
+<li>Instruction set: RV32I with the usual shortcuts (li, la, mv, j, ret, beqz and so on). ecall can print a number (a0 = 1), text (4) or a character (11), and stop (10).</li>
+</ul></details></section>
+</main>
+<script src="rv.js"></script>
+<script src="app.js"></script>
+</body></html>
