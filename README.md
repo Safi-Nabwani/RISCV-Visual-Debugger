@@ -8,10 +8,12 @@ Write RISC-V assembly and watch the CPU run it one clock cycle at a time, forwar
 
 ## What it does
 
-- **Two CPUs, one program:** a single-cycle CPU and a five-stage pipeline (F, D, X, M, W), with their running times side by side.
+- **Three CPUs, one program:** single-cycle, multi-cycle and a five-stage pipeline (F, D, X, M, W).
 - **"Why?" for every hazard:** which instruction waits, for which value, and which forwarding rule applies.
 - **Forwarding on or off:** see what it saves.
-- **Full state at every cycle:** registers, memory, output and, on the single-cycle CPU, the control signals.
+- **Full state at every cycle:** registers, memory and output, plus the control signals and, on the multi-cycle CPU, the controller's state diagram and temporary registers.
+- **Running time, worked out step by step:** enter the memory, register and ALU times from a question and get the clock period, cycle count, CPI and time on each CPU.
+- **A short guide** on the first visit.
 - **Built-in examples,** from a single load-use stall to a recursive function with a stack.
 
 ## Run it
@@ -25,6 +27,7 @@ Use the link above, or clone the repo and open `index.html` in a browser. There 
 | Result used by the next instruction | None, with forwarding |
 | Load followed right away by a use of its value | 1 cycle |
 | Taken branch or jump, decided in X | 2 cycles |
+| Taken branch or jump, decided in M (optional) | 3 cycles |
 | Branch not taken | None |
 
 Registers can be written and read in the same cycle. Instructions and data have separate memories.
@@ -37,17 +40,17 @@ RV32I with the usual shortcuts (`li`, `la`, `mv`, `j`, `call`, `ret`, `beqz` and
 
 | File | Job |
 |---|---|
-| `rv.js` | Assembler and both CPU simulators, with no page code |
+| `rv.js` | Assembler and all three CPU simulators, with no page code |
 | `app.js` | Drawing and controls |
+| `stamp.js` | Fingerprints the scripts in `index.html`, so browsers never mix old and new versions |
 | `test/` | Known results, plus random programs |
 
-The pipeline is a real simulation: it moves values through the stages, forwards them and throws away wrong instructions, instead of only calculating where stalls belong. The tests run 2,000 random programs on both CPUs and require the same final registers and memory, and the expected number of cycles.
+The pipeline is a real simulation: it moves values through the stages, forwards them and throws away wrong instructions, instead of only calculating where stalls belong. The tests run 2,000 random programs on all three CPUs, with forwarding on and off, and require the same final registers and memory, and the expected number of cycles.
 
-Run them with `npm test`.
+Run them with `npm test`. After changing a script, run `npm run stamp`.
 
 ## Next
 
-- Multi-cycle CPU with its state machine
 - Animated datapath
 - Exam mode: predict the stalls, then check yourself
 
