@@ -1,7 +1,7 @@
 'use strict';
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { ABI, assemble, runSingle, runPipeline, DATA } = require('../rv.js');
+const { ABI, assemble, runSingle, runMulti, runPipeline, DATA } = require('../rv.js');
 
 const pipe = (src, options) => runPipeline(assemble(src), options);
 const reg = (result, name) => result.regs[ABI.indexOf(name)];
@@ -56,6 +56,23 @@ test('a taken branch loses 2 cycles, an untaken one none', () => {
   assert.equal(pipe('bne x0, x0, end\nli t0, 1\nend: li t2, 1').stats.cycles, 3 + 4);
 });
 
+test('tutorial 13, exam question 3: 66, 88 and 40 ns', () => {
+  // Memory 1, register read 1, ALU 2, register write 1 ns. Branches are decided in M.
+  const prog = assemble('addi s1, x0, 2\nlabel: lw t1, 0(s0)\nadd t2, t1, t0\naddi s0, s0, 4\naddi s1, s1, -1\nbne s1, x0, label');
+  const pipeline = runPipeline(prog, { branchIn: 'M' });
+  assert.equal(runSingle(prog).stats.cycles * (1 + 1 + 2 + 1 + 1), 66);
+  assert.equal(runMulti(prog).stats.cycles * 2, 88);
+  assert.equal(pipeline.stats.cycles * 2, 40);
+  assert.deepEqual([pipeline.stats.stalls, pipeline.stats.jumps], [2, 1]);
+});
+
+test('a branch decided in M loses 3 cycles, and wrong instructions have no effect', () => {
+  const r = pipe('li a0, 1\nli a1, 7\nbeq x0, x0, end\necall\nli t0, 1\nli t1, 1\nend: li t2, 1', { branchIn: 'M' });
+  assert.deepEqual(r.rows.slice(2).map(line), ['FDXMW', 'FDXx', 'FDx', 'Fx', 'FDXMW']);
+  assert.equal(output(r), '');
+  assert.equal(r.stats.cycles, 4 + 4 + 3);
+});
+
 test('without forwarding, a neighbour waits 2 cycles', () => {
   const r = pipe('add s0, t0, t1\nsub t2, s0, t3', { forwarding: false });
   assert.equal(line(r.rows[1]), 'FDDDXMW');
@@ -74,6 +91,27 @@ test('control signals match the lecture 10 table', () => {
   assert.equal(pick(s('bltu x0, sp, e\ne: nop'), ...names), 'ALU B 1 PC Imm B Read 0 *');
   assert.equal(pick(s('jal ra, e\ne: nop'), ...names), 'ALU J * PC Imm J Read 1 PC+4');
   assert.equal(pick(s('auipc t0, 1'), ...names), '+4 U * PC Imm U Read 1 ALU');
+});
+
+test('tutorial 12, question 1: 85 cycles, and the first s1 + s1 in cycle 18', () => {
+  const r = runMulti(assemble('addi s0, x0, 0\naddi s1, x0, 1\naddi t0, x0, 5\nloop: beq s0, t0, exit\nadd s1, s1, s1\naddi s0, s0, 1\njal x0, loop\nexit:'));
+  assert.equal(r.stats.cycles, 85);
+  assert.equal(r.cycles.findIndex(c => c.state === 6) + 1, 18);
+  assert.equal(reg(r, 's1'), 32);
+});
+
+test('lecture 11, slide 26: 21 cycles, address in cycle 8, add in cycle 16', () => {
+  const r = runMulti(assemble('.data\n.word 0x10000000, 1, 2\n.text\nmv s3, gp\nlw s2, 0(s3)\nlw s3, 4(s3)\nbeq s2, s3, Label\nadd s5, s2, s3\nsw s5, 8(gp)\nLabel:'));
+  const at = n => r.cycles[n - 1 + 4]; // after the 4 cycles of mv
+  assert.equal(r.stats.cycles - 4, 21);
+  assert.deepEqual([at(8).state, r.rows[at(8).slots.X].inst.op], [2, 'lw']);
+  assert.deepEqual([at(16).state, r.rows[at(16).slots.X].inst.op], [6, 'add']);
+});
+
+test('lecture 11, slide 34: cycles for each kind of instruction', () => {
+  const cost = src => Object.keys(runMulti(assemble(src)).rows[0].cells).length;
+  assert.deepEqual(['lw t0, 0(gp)', 'sw t0, 0(gp)', 'add t0, t1, t2', 'beq x0, sp, e\ne:', 'jal ra, e\ne:'].map(cost), [5, 4, 4, 3, 3]);
+  assert.equal(runMulti(assemble('beq x0, x0, e\nli t0, 1\ne: nop')).cycles[1].temps.ALUOut, 8); // target ready in decode
 });
 
 test('machine code', () => {
@@ -116,7 +154,7 @@ more: addi a0, a0, -1
  ret`;
 test('recursion, stack and ecall on both CPUs', () => {
   const prog = assemble(FACTORIAL);
-  for (const r of [runSingle(prog), runPipeline(prog), runPipeline(prog, { forwarding: false })]) {
+  for (const r of [runSingle(prog), runMulti(prog), runPipeline(prog), runPipeline(prog, { forwarding: false })]) {
     assert.equal(r.error, null);
     assert.equal(output(r), '15');
     assert.equal(reg(r, 's11'), 0);
@@ -145,6 +183,8 @@ test('helpful errors, with the line', () => {
   assert.match(pipe('lw t0, 2(gp)').error, /multiple of 4/);
   assert.match(pipe('a: j a').error, /endless loop/);
   assert.match(runSingle(assemble('a: j a')).error, /endless loop/);
+  assert.match(runMulti(assemble('a: j a')).error, /endless loop/);
+  assert.match(runMulti(assemble('lw t0, 2(gp)')).error, /multiple of 4/);
 });
 
 test('2000 random programs end the same on every CPU, with the expected cycle count', () => {
@@ -168,13 +208,18 @@ test('2000 random programs end the same on every CPU, with the expected cycle co
     const src = code.join('\n') + `\nL${size}: nop`, prog = assemble(src), one = runSingle(prog);
     assert.equal(one.error, null, src);
     const jumps = one.cycles.filter(c => c.x.target !== null).length;
-    for (const forwarding of [true, false]) {
-      const p = runPipeline(prog, { forwarding });
+    const image = m => [...m.bytes].filter(([, v]) => v).sort((a, b) => a[0] - b[0]);
+    const multi = runMulti(prog), cost = i => i.fmt === 'L' ? 5 : 'BJ'.includes(i.fmt) ? 3 : 4;
+    assert.deepEqual([...multi.regs], [...one.regs], src);
+    assert.deepEqual(image(multi.mem), image(one.mem), src);
+    assert.equal(multi.stats.cycles, one.cycles.reduce((n, c) => n + cost(c.inst), 0), src);
+    for (const [forwarding, branchIn] of [[true, 'X'], [false, 'X'], [true, 'M'], [false, 'M']]) {
+      const p = runPipeline(prog, { forwarding, branchIn });
       assert.deepEqual([...p.regs], [...one.regs], src);
-      const image = m => [...m.bytes].filter(([, v]) => v).sort((a, b) => a[0] - b[0]);
       assert.deepEqual(image(p.mem), image(one.mem), src);
       assert.equal(p.stats.instructions, one.stats.instructions, src);
-      assert.equal(p.stats.cycles, one.stats.instructions + 4 + p.stats.stalls + 2 * jumps, src);
+      assert.equal(p.stats.cycles, one.stats.instructions + 4 + p.stats.stalls + (branchIn === 'M' ? 3 : 2) * jumps, src);
+      assert.equal(p.stats.jumps, jumps, src);
     }
   }
 });

@@ -328,11 +328,82 @@ function signals(i, x) {
   return s;
 }
 
+// ---------------------------------------------------------------- Multi-cycle
+// States 0 to 9 are the lecture's controller. State 10 finishes instructions with a
+// constant, as in the tutorial. 11 is ours, for ecall.
+const STATES = {
+  0: ['F', 'Fetch'], 1: ['D', 'Decode'], 2: ['X', 'Address or constant'], 3: ['M', 'Read memory'], 4: ['W', 'Write loaded value'],
+  5: ['M', 'Write memory'], 6: ['X', 'Two registers'], 7: ['W', 'Write result'], 8: ['X', 'Branch'], 9: ['X', 'Jump'],
+  10: ['W', 'Write result'], 11: ['X', 'System call'],
+};
+function path(i) {
+  if (i.fmt === 'R') return [0, 1, 6, 7];
+  if (isLoad(i)) return [0, 1, 2, 3, 4];
+  if (isStore(i)) return [0, 1, 2, 5];
+  if (i.fmt === 'B') return [0, 1, 8];
+  if (i.fmt === 'J' || i.op === 'jalr') return [0, 1, 9];
+  if (i.fmt === 'E') return [0, 1, 11];
+  return [0, 1, 2, 10];
+}
+// Only the signals that matter in each state, as in the lecture's state diagram
+function stateSignals(state, i) {
+  switch (state) {
+    case 0: return { PCCen: 1, IRwrite: 1, ASel: 'PC', BSel: 4, ALUSel: 'Fetch', PCSource: 'ALU', PCwrite: 1 };
+    case 1: return { ImmSel: 'B', ASel: 'PCC', BSel: 'Imm', ALUSel: 'Dec' };
+    case 2: return { ImmSel: i.fmt === 'S' || i.fmt === 'U' ? i.fmt : 'I', ASel: i.op === 'auipc' ? 'PCC' : i.op === 'lui' ? '*' : 'Reg', BSel: 'Imm',
+      ALUSel: 'LS'.includes(i.fmt) || i.op === 'addi' ? 'LS' : i.fmt === 'U' ? 'U' : 'I' };
+    case 3: return { MemRW: 'Read', MDRwrite: 1 };
+    case 4: return { WBSel: 'MDR', RegWEn: 1 };
+    case 5: return { MemRW: 'Write' };
+    case 6: return { ASel: 'Reg', BSel: 'Reg', ALUSel: 'R' };
+    case 7: case 10: return { RegWEn: 1, WBSel: 'ALUOut' };
+    case 8: return { ASel: 'Reg', BSel: 'Reg', ALUSel: 'B', PCSource: 'ALUOut', PCwrCond: 1 };
+    case 9: return { ImmSel: i.fmt === 'J' ? 'J' : 'I', ASel: i.fmt === 'J' ? 'PCC' : 'Reg', BSel: 'Imm', ALUSel: 'J', PCSource: 'ALU', PCwrite: 1, RegWEn: 1, WBSel: 'PC' };
+    default: return {};
+  }
+}
+const branchOffset = w => (w >> 31 << 12) | (w >>> 7 & 1) << 11 | (w >>> 25 & 63) << 5 | (w >>> 8 & 15) << 1;
+
+function runMulti(prog) {
+  const regs = freshRegs(), mem = new Memory(prog.data), rows = [], cycles = [];
+  const t = { PC: 0, PCC: 0, IR: null, A: 0, B: 0, ALUOut: 0, MDR: 0 }; // kept between the cycles of one instruction
+  let error = null, stop = false;
+  try {
+    while (t.PC < prog.end && !stop) {
+      if (rows.length >= LIMIT) throw Error(ENDLESS);
+      const i = prog.insts[t.PC / 4], row = { id: rows.length, inst: i, cells: {}, killedAt: null, x: null };
+      rows.push(row);
+      for (const state of path(i)) {
+        const stage = STATES[state][0], now = { slots: { F: null, D: null, X: null, M: null, W: null }, notes: [], state, signals: stateSignals(state, i), reg: null, mem: null, out: null };
+        now.slots[stage] = row.id;
+        cycles.push(now);
+        row.cells[cycles.length] = stage;
+        const write = v => { if (i.writes) { regs[i.rd] = v; now.reg = { reg: i.rd, value: v }; } };
+        switch (state) {
+          case 0: t.IR = i; t.PCC = t.PC; t.PC += 4; break;
+          case 1: t.A = regs[i.rs1]; t.B = regs[i.rs2]; t.ALUOut = t.PCC + branchOffset(i.word) | 0; break;
+          case 2: case 6: row.x = execute(i, t.A, t.B, mem); t.ALUOut = row.x.alu; break;
+          case 3: t.MDR = row.x.wb = mem.load(i, t.ALUOut); break;
+          case 4: write(t.MDR); break;
+          case 5: now.mem = mem.store(i, t.ALUOut, t.B); break;
+          case 7: case 10: write(t.ALUOut); break;
+          case 8: row.x = execute(i, t.A, t.B, mem); if (row.x.taken) { checkTarget(prog, i, t.ALUOut); t.PC = t.ALUOut; } break;
+          case 9: row.x = execute(i, t.A, t.B, mem); write(t.PC); checkTarget(prog, i, row.x.target); t.PC = row.x.target; break;
+          default: row.x = execute(i, t.A, t.B, mem); now.out = row.x.out; stop = row.x.stop;
+        }
+        now.temps = { ...t, IR: t.IR.shown };
+      }
+    }
+  } catch (e) { error = e.message; }
+  return { cycles, rows, regs, mem, error, stats: { cycles: cycles.length, instructions: rows.length } };
+}
+
 // ---------------------------------------------------------------- Pipeline: F D X M W
-function runPipeline(prog, { forwarding = true } = {}) {
+// branchIn: the stage that decides branches and jumps. X costs 2 cycles, M costs 3.
+function runPipeline(prog, { forwarding = true, branchIn = 'X' } = {}) {
   const regs = freshRegs(), mem = new Memory(prog.data), rows = [], cycles = [];
   let F = null, D = null, X = null, M = null, W = null, pc = 0, stopped = false, error = null;
-  let stalls = 0, flushed = 0, retired = 0;
+  let stalls = 0, flushed = 0, retired = 0, jumps = 0;
   const short = r => r.inst.shown.split(' ')[0];
 
   while (true) {
@@ -352,7 +423,7 @@ function runPipeline(prog, { forwarding = true } = {}) {
     cycles.push(now);
     const note = (type, row, text, more) => now.notes.push({ type, row: row.id, text, ...more });
 
-    let target = null, stall = false;
+    let target = null, by = null, stall = false;
     try {
       // W: write the register file in the first half of the cycle
       if (W) {
@@ -362,8 +433,9 @@ function runPipeline(prog, { forwarding = true } = {}) {
       // M: data memory
       if (M && isLoad(M.inst)) M.x.wb = mem.load(M.inst, M.x.alu);
       if (M && isStore(M.inst)) now.mem = mem.store(M.inst, M.x.alu, M.x.b);
-      // X: forward, compute, decide branches
-      if (X) {
+      if (branchIn === 'M' && M && M.x.target !== null) { by = M; target = M.x.target; checkTarget(prog, M.inst, target); }
+      // X: forward, compute, decide branches. Skipped if a jump in M is about to throw it away
+      if (X && target === null) {
         const operand = (reg, read, which) => {
           if (!forwarding || !reg || !X.inst.uses.includes(reg)) return read;
           if (M && M.inst.writes === reg) {
@@ -382,8 +454,8 @@ function runPipeline(prog, { forwarding = true } = {}) {
         X.b = 'RSBE'.includes(X.inst.fmt) ? operand(X.inst.rs2, X.b, 'b') : X.b;
         X.x = execute(X.inst, X.a, X.b, mem);
         now.out = X.x.out;
-        if (X.x.stop) { stopped = true; target = prog.end; }
-        if (X.x.target !== null) { target = X.x.target; checkTarget(prog, X.inst, target); }
+        if (X.x.stop) { stopped = true; by = X; target = prog.end; }
+        if (branchIn === 'X' && X.x.target !== null) { by = X; target = X.x.target; checkTarget(prog, X.inst, target); }
       }
       // D: read registers, or wait for a value
       if (D) {
@@ -393,6 +465,7 @@ function runPipeline(prog, { forwarding = true } = {}) {
         if (waits) {
           stall = true;
           stalls++;
+          D.stalls = (D.stalls || 0) + 1;
           const by = X && X.inst.writes === waits ? X : M;
           note('stall', D, forwarding
             ? `${short(D)} needs ${ABI[waits]}, but ${short(by)} only gets it from memory in M. Forwarding can't send a value back in time, so ${short(D)} waits 1 cycle.`
@@ -411,21 +484,26 @@ function runPipeline(prog, { forwarding = true } = {}) {
     W = M;
     M = X;
     if (target !== null) {
-      const lost = [D, F].filter(Boolean);
-      for (const row of lost) { row.killedAt = c + 1; row.cells[c + 1] = 'x'; flushed++; }
+      const late = by === W, lost = [late && M, D, F].filter(Boolean); // W and M have just moved on
+      for (const row of lost) {
+        row.killedAt = c + 1; row.cells[c + 1] = 'x'; flushed++;
+        stalls -= row.stalls || 0; // it waited, but the jump's lost cycles already cover that
+      }
       const names = lost.map(r => r.inst.shown).join(' and ');
-      if (X.x.stop) { if (lost.length) note('flush', X, `The program stops here, so ${names} ${lost.length > 1 ? 'are' : 'is'} thrown away.`); }
-      else note('flush', X, `${short(X)} jumps to ${hex(target)}, and the CPU only finds out in X. ` +
-        (lost.length ? `${names} ${lost.length > 1 ? 'were' : 'was'} fetched by mistake and become${lost.length > 1 ? '' : 's'} NOP${lost.length > 1 ? 's' : ''}. ` : '') + 'Cost: 2 cycles.');
+      if (by.x.stop) { if (lost.length) note('flush', by, `The program stops here, so ${names} ${lost.length > 1 ? 'are' : 'is'} thrown away.`); }
+      else note('flush', by, `${short(by)} jumps to ${hex(target)}, and the CPU only acts on it in ${branchIn}. ` +
+        (lost.length ? `${names} ${lost.length > 1 ? 'were' : 'was'} fetched by mistake and become${lost.length > 1 ? '' : 's'} NOP${lost.length > 1 ? 's' : ''}. ` : '') + `Cost: ${late ? 3 : 2} cycles.`);
+      if (!by.x.stop) jumps++;
+      if (late) M = null;
       X = D = F = null;
       pc = target;
     } else if (stall) X = null;
     else { X = D; D = F; F = null; }
   }
-  return { cycles, rows, regs, mem, error, stats: { cycles: cycles.length, instructions: retired, stalls, flushed } };
+  return { cycles, rows, regs, mem, error, stats: { cycles: cycles.length, instructions: retired, stalls, flushed, jumps } };
 }
 
-const RV = { ABI, DATA, STACK, hex, assemble, encode, runSingle, runPipeline, AsmError };
+const RV = { ABI, DATA, STACK, hex, assemble, encode, runSingle, runMulti, runPipeline, STATES, path, AsmError };
 if (typeof module === 'object' && module.exports) module.exports = RV;
 else root.RV = RV;
 })(typeof self === 'object' ? self : this);
