@@ -296,7 +296,7 @@ function drawNotes() {
 // ---- The timeline: instructions down, clock cycles across ----
 function drawGrid() {
   const grid = $('grid'), wide = grid.clientWidth || 600, phone = wide < 520;
-  const name = phone ? 118 : 190, col = staged() ? (phone ? 34 : 50) : (phone ? 62 : 104), pad = phone ? 10 : 14, H = 42;
+  const name = phone ? 118 : 190, col = staged() ? (phone ? 34 : 50) : (phone ? 62 : 104), pad = phone ? 11 : 15, H = 42;
   const look = staged() ? inStage(chosen()).id : -1;
   const cols = Math.max(4, Math.floor((wide - 2 * pad - name) / col)), ROWS = Math.min(phone ? 6 : 8, Math.max(4, staged() ? run().rows.length : one.cycles.length));
   const from = Math.max(1, Math.min(s.at - Math.ceil(cols * .75), total() - cols + 1)), to = from + cols - 1;
@@ -332,9 +332,28 @@ function drawGrid() {
     const a = rows.findIndex(r => r.id === n.from), b = rows.findIndex(r => r.id === n.row);
     if (a < 0 || b < 0) continue;
     const y1 = pad + H * (a + 1.5), y2 = pad + H * (b + 1.5), d = x + 6 + 7 * (seen.size - 1);
-    arrows += `<path d="M${x} ${y1}H${d + 6}V${y2}H${x + 5}" fill="none" stroke="var(--ink)" stroke-width="2.5"/><path d="M${x - 1} ${y2}l9 -5v10z" fill="var(--ink)"/>`;
+    arrows += `<path d="M${x} ${y1}H${d + 6}V${y2}H${x + 5}" pathLength="1" class="wire"/><path d="M${x - 1} ${y2}l9 -5v10z" class="head"/>`;
   }
   grid.innerHTML = html + (arrows ? `<svg aria-hidden="true">${arrows}</svg>` : '');
+}
+
+// ---- The score so far ----
+function drawStats() {
+  const at = s.at, end = at === total(), rows = staged() ? run().rows : null;
+  const done = rows ? rows.filter(r => Object.entries(r.cells).every(([c]) => Number(c) <= at) && !r.killedAt).length : at;
+  const count = one.stats.instructions, g = s.given;
+  const clock = s.cpu === 'single' ? 2 * g.mem + g.read + g.alu + g.write : Math.max(g.mem, g.read, g.alu, g.write);
+  const tile = (name, value, more = '', bad = false) => `<div class="${bad ? 'bad' : ''}"><dt>${name}</dt><dd>${value}${more && ` <small>${more}</small>`}</dd></div>`;
+  const list = [tile('Finished', done, `of ${s.cpu === 'pipe' && !end ? pipe.stats.instructions : count}`), tile('Time so far', tidy(at * clock), g.unit)];
+  if (s.cpu === 'pipe') {
+    const seen = pipe.cycles.slice(0, at), dead = rows.filter(r => r.killedAt && r.killedAt <= at).length, stalls = seen.filter(c => c.notes.some(n => n.type === 'stall')).length;
+    list.push(tile('Cycles waited', stalls, '', stalls > 0), tile('Thrown away', dead, '', dead > 0));
+  } else {
+    // Mid-instruction an average would mislead, so show how far this instruction is
+    const row = rows && inStage(chosen()).id, here = rows && Object.keys(rows[row].cells).map(Number);
+    list.push(rows ? tile('This instruction', here.filter(c => c <= at).length, `of ${here.length} cycles`) : tile('Each instruction', 1, 'cycle'), tile('One cycle', tidy(clock), g.unit));
+  }
+  $('stats').innerHTML = list.join('');
 }
 
 function drawState() {
@@ -375,7 +394,7 @@ function drawGutter() {
   // A stage letter takes the place of the line number, so nothing shifts
   $('gut').innerHTML = s.src.split('\n').map((_, n) => {
     const t = (at[n + 1] || []).at(-1);
-    return `<div class="${bad === n + 1 ? 'bad' : ''}">${!t ? n + 1 : t === '*' ? '<span class="st" style="background:var(--ink);color:var(--bg)">▸</span>' : `<span class="st ${t}">${t}</span>`}</div>`;
+    return `<div class="${bad === n + 1 ? 'bad' : ''}">${!t ? n + 1 : t === '*' ? '<span class="st" style="--k:var(--accent)">▸</span>' : `<span class="st ${t}">${t}</span>`}</div>`;
   }).join('');
   $('ed').style.height = `${Math.min(430, Math.max(8, s.src.split('\n').length + 1) * 22 + 22)}px`;
   $('gut').scrollTop = $('src').scrollTop;
@@ -448,19 +467,24 @@ function draw() {
     ended = s.at === total();
     $('back').disabled = s.at === 1;
     $('step').disabled = s.at === total();
-    drawGrid(); drawNotes(); drawLook(); drawState(); drawTimes(); drawSetup();
+    drawGrid(); drawNotes(); drawLook(); drawState(); drawStats(); drawTimes(); drawSetup();
   }
   drawGutter();
 }
 
 // ---- Controls ----
-$('example').innerHTML = '<option value="">My program</option>' + EXAMPLES.map(([n], i) => `<option value="${i}">${n}</option>`).join('');
+const GROUPS = [['Learn one thing', [0, 1, 2, 3]], ['Exam style', [7, 6]], ['Whole programs', [4, 5]]];
+$('example').innerHTML = '<option value="">My program</option>' + GROUPS.map(([g, list]) => `<optgroup label="${g}">${list.map(i => `<option value="${i}">${EXAMPLES[i][0]}</option>`).join('')}</optgroup>`).join('');
+const pickFrom = i => { $('example').value = i; $('example').onchange({ target: $('example') }); };
+$('examples').onclick = e => { const k = e.target.dataset.ex; if (k) pickFrom(k === 'nops' ? 7 : 6); };
 const pickExample = () => { const i = EXAMPLES.findIndex(e => e[2] === s.src); $('example').value = i < 0 ? '' : i; };
 $('example').onchange = e => {
   const ex = EXAMPLES[e.target.value];
   if (!ex) return pickExample();
   pick = null;
   before = null;
+  if (ex[4]?.wait) s.cpu = 'pipe'; // counting NOPs only makes sense there
+  if (ex[3]) $('time').open = true;
   Object.assign(s, { given: { ...(ex[3] || GIVEN) }, pl: ex[4] ? { ...COURSE, ...ex[4] } : { ...s.pl, wait: 'all', branchIn: 'X' }, src: ex[2], at: s.cpu === 'pipe' ? ex[1] : 1 });
   $('src').value = s.src; $('src').scrollTop = 0;
   compile(); store();
@@ -480,9 +504,9 @@ $('multi').onclick = cpu('multi');
 for (const k of ['mem', 'read', 'alu', 'write']) $('g-' + k).oninput = e => {
   const v = Number(e.target.value), good = e.target.value !== '' && v > 0;
   e.target.setAttribute('aria-invalid', !good);
-  if (good) { s.given[k] = v; drawTimes(); store(); }
+  if (good) { s.given[k] = v; drawTimes(); if (prog) drawStats(); store(); }
 };
-$('g-unit').onchange = e => { s.given.unit = e.target.value; drawTimes(); store(); };
+$('g-unit').onchange = e => { s.given.unit = e.target.value; drawTimes(); if (prog) drawStats(); store(); };
 for (const box of $('setup').querySelectorAll('[data-p]')) box.onchange = () => setPipe({ [box.dataset.p]: box.type === 'checkbox' ? box.checked : box.value });
 $('preset').onchange = e => { if (e.target.value) setPipe(pipeline(PRESETS[e.target.value])); };
 $('setup').ontoggle = () => { s.setup = $('setup').open; store(); };
