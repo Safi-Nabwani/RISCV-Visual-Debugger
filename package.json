@@ -2,5 +2,8 @@
   "name": "riscv-visual-debugger",
   "private": true,
   "license": "MIT",
-  "scripts": { "test": "node --test test/*.test.js" }
+  "scripts": {
+    "stamp": "node stamp.js",
+    "test": "node --test test/*.test.js"
+  }
 }

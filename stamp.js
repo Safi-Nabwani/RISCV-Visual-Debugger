@@ -1,0 +1,14 @@
+// Puts a fingerprint of each script in index.html, so a browser that has saved an
+// old script never runs it with a newer page. Run "npm run stamp" after a change.
+'use strict';
+const { createHash } = require('node:crypto');
+const { readFileSync, writeFileSync } = require('node:fs');
+const { join } = require('node:path');
+
+const file = name => join(__dirname, name);
+const text = name => readFileSync(file(name), 'utf8').replace(/\r\n/g, '\n');
+const stamped = () => text('index.html').replace(/src="((?:rv|app)\.js)[^"]*"/g,
+  (_, name) => `src="${name}?v=${createHash('sha256').update(text(name)).digest('hex').slice(0, 10)}"`);
+
+module.exports = { stamped, current: () => text('index.html') };
+if (require.main === module) writeFileSync(file('index.html'), stamped());
