@@ -1,0 +1,6 @@
+{
+  "name": "riscv-visual-debugger",
+  "private": true,
+  "license": "MIT",
+  "scripts": { "test": "node --test test/*.test.js" }
+}
