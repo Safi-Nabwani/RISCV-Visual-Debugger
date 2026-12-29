@@ -1,5 +1,7 @@
 # RISC-V visual debugger
 
+**Try it: [riscv.safi-nabwani.com](https://riscv.safi-nabwani.com)**
+
 Write RISC-V assembly and watch the CPU run it one clock cycle at a time, forwards or backwards. Every stall, forward and flush comes with a plain explanation of why it happened.
 
 ![The pipeline timeline at the moment a loaded value is forwarded to an add instruction](docs/screenshot.png)
@@ -14,7 +16,7 @@ Write RISC-V assembly and watch the CPU run it one clock cycle at a time, forwar
 
 ## Run it
 
-Clone the repo and open `index.html` in a browser. There is nothing to install or build.
+Use the link above, or clone the repo and open `index.html` in a browser. There is nothing to install or build.
 
 ## How the pipeline behaves
 
