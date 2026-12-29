@@ -41,10 +41,11 @@ main{display:grid;gap:30px;padding-top:6px;grid-template-columns:minmax(0,320px)
 <li>Multi-cycle: loads take 5 cycles, stores and calculations 4, branches and jumps 3.</li>
 <li>Stages are F (fetch), D (decode and read registers), X (ALU), M (memory) and W (write back).</li>
 <li>Pipeline: with forwarding, a load followed right away by an instruction that uses its value costs 1 stall. Without forwarding, neighbours wait until the value reaches W.</li>
-<li>Branches and jumps are decided in X, so a taken one costs 2 cycles. You can change that to M (3 cycles) in the time section. An untaken one costs none.</li>
+<li>Branches and jumps are decided in X, so a taken one costs 2 cycles. An untaken one costs none.</li>
 <li>A register can be written and read in the same cycle.</li>
+<li>You can change all of this under "Pipeline settings", below the timeline.</li>
 <li>Instructions and data have separate memories, so they never compete.</li>
-<li>Instruction set: RV32I with the usual shortcuts (li, la, mv, j, ret, beqz and so on). ecall can print a number (a0 = 1), text (4) or a character (11), and stop (10).</li>
+<li>Instruction set: RV32I plus mul, div and rem, with the usual shortcuts (li, la, mv, j, ret, beqz and so on). ecall can print a number (a0 = 1), text (4) or a character (11), and stop (10).</li>
 </ul>
 </div></details></header>
 <main>
@@ -75,11 +76,14 @@ main{display:grid;gap:30px;padding-top:6px;grid-template-columns:minmax(0,320px)
 .ctl{display:flex;gap:10px;align-items:center;margin:16px 0 22px}#step{background:var(--ink);color:var(--bg);border-color:var(--ink);font-weight:600;padding:0 28px}#play{width:78px}.ctl input{flex:1;height:28px;margin:0;accent-color:var(--ink)}#now{white-space:nowrap;font-weight:600}
 #notes{min-height:62px}#notes p{font-size:clamp(19px,2vw,23px);line-height:1.35;font-weight:600;max-width:36em}#notes p+p{margin-top:6px}#notes .quiet{color:var(--dim);font-weight:400}
 #why{margin-top:4px}#why summary{cursor:pointer;color:var(--dim);padding:8px 0;width:max-content}#why p{max-width:68ch;margin-bottom:8px}
-.band{grid-column:1/-1;border-top:1px solid var(--line)}.band>summary{cursor:pointer;font-size:19px;font-weight:800;padding:16px 0;width:max-content;max-width:100%}.band h3{font-size:16px;font-weight:800;margin:0 0 6px}.band[open]{padding-bottom:20px}.band+.band{margin-top:-30px}
+.band{grid-column:1/-1;border-top:1px solid var(--line)}.band>summary{cursor:pointer;font-size:19px;font-weight:800;padding:16px 0;width:max-content;max-width:100%}.band h3{font-size:16px;font-weight:800;margin:0 0 6px}.band[open]{padding-bottom:20px}#time{margin-top:-30px}
 .cols{display:grid;gap:28px 44px;grid-template-columns:repeat(3,minmax(0,1fr));align-items:start}@media(max-width:1000px){.cols{grid-template-columns:repeat(2,minmax(0,1fr))}}@media(max-width:680px){.cols{grid-template-columns:minmax(0,1fr)}}.cols>:empty{display:none}@media(min-width:1001px){#time .cols{grid-template-columns:minmax(0,1fr) minmax(0,1fr) minmax(0,1.3fr)}}#time tbody th{white-space:nowrap}#fsm svg{display:block;width:100%;max-width:480px;margin:4px 0 8px}#fsm path{stroke:var(--line);stroke-width:2;fill:none}#fsm path.lit{stroke:var(--ink);stroke-width:3}#fsm .tip{fill:var(--line);stroke:none}#fsm .tipL{fill:var(--ink);stroke:none}#fsm circle{fill:var(--bg);stroke:var(--line);stroke-width:2}#fsm text{font:600 16px var(--mono);fill:var(--dim);text-anchor:middle}#fsm text.e{font:400 14px "Schibsted Grotesk",sans-serif;fill:var(--ink);stroke:var(--bg);stroke-width:5px;paint-order:stroke}#fsm .way circle{stroke:var(--k);stroke-width:3}#fsm .way text{fill:var(--ink)}#fsm .now circle{fill:var(--k);stroke:var(--k)}#fsm .now text{fill:#fff}
 #more dl{margin:0;border-top:1px solid var(--line)}#more dl div{padding:6px 8px;border-bottom:1px solid var(--line)}#more dt{font:15px/1.5 var(--mono);overflow-wrap:anywhere}#more dt b{font-weight:600}#more dd{margin:0;color:var(--dim);font-size:15px;line-height:1.35}#more .hot{background:var(--mark)}#more .hot dd{color:var(--ink)}#more p{margin-bottom:8px}#more.one .cols{display:block}#more.one dl{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,300px),1fr));gap:0 32px}
 #look{display:flex;flex-wrap:wrap;gap:10px 16px;align-items:center;border-top:1px solid var(--line);margin-top:14px;padding-top:16px}#pick{display:flex;gap:5px}#pick button{width:44px;padding:0;background:none;color:var(--ink);border:1px solid var(--line)}#pick button:hover{background:var(--soft)}#pick button[aria-pressed=true]{color:#fff;border:0}#pick .F[aria-pressed=true]{background:var(--F)}#pick .D[aria-pressed=true]{background:var(--D)}#pick .X[aria-pressed=true]{background:var(--X)}#pick .M[aria-pressed=true]{background:var(--M)}#pick .W[aria-pressed=true]{background:var(--W)}#pick button:disabled{color:var(--line);background:none}#said{flex:1 1 260px}#said b{font:600 15px var(--mono)}
-#partial{background:var(--mark);border-radius:6px;padding:8px 12px}
+#partial,.warn{background:var(--mark);border-radius:6px;padding:8px 12px}.warn .link{color:inherit}#partial,#unfixed{margin-bottom:12px}#need{margin-top:12px;width:fit-content}.rules{margin:-14px 0 22px}.warn:not([hidden])+.rules{margin-top:0}
+#setup label{display:flex;gap:12px;align-items:flex-start;padding:7px 0;cursor:pointer}#setup input{width:20px;height:20px;margin:2px 0 0;flex:none;accent-color:var(--ink)}#setup small{display:block;color:var(--dim);font-size:14px;line-height:1.35}#setup select{width:100%;padding:0 8px}#setup .ask{display:grid;gap:4px;padding:0 0 14px}#setup .pre{display:flex;flex-wrap:wrap;align-items:center;gap:6px 12px;margin:8px 0 20px}#setup .pre select{width:auto;max-width:100%}#setup label+h3{margin-top:18px}
+#count .big{font-size:34px;line-height:1.1;margin-right:8px}#count ul{list-style:none;padding:0;margin:12px 0}#count li{padding:8px 0;border-top:1px solid var(--line)}#count code{font:15px var(--mono)}#count p+p{margin-top:8px}#add{margin-top:14px}#add[hidden],#setup[hidden]{display:none}
+#grid button.wrong{position:relative;outline:3px dashed var(--ink);outline-offset:-3px}
 #given{display:flex;flex-wrap:wrap;gap:10px}#given label{display:grid;gap:3px;font-size:14px;color:var(--dim)}#given input,#given select{height:44px;border:1px solid var(--line);border-radius:6px;background:var(--bg);color:var(--ink);padding:0 10px;font:16px var(--mono)}#given input{width:104px}#given select{font-family:inherit}#given [aria-invalid=true]{border-color:var(--X)}
 #time ul{list-style:none;padding:0;margin:0}#time li{padding:8px 0;border-top:1px solid var(--line)}#given{margin-bottom:26px}.eq{display:block;font:15px/1.7 var(--mono);margin-top:2px}.eq span{white-space:nowrap}.eq b{font-weight:600;background:var(--mark);border-radius:4px;padding:1px 6px;white-space:nowrap}
 #time table{width:100%;border-collapse:collapse;font:15px var(--mono)}#time th{text-align:left;font:600 15px 'Schibsted Grotesk',sans-serif}#time thead th{color:var(--dim);font-weight:400;font-size:14px}#time td,#time th{padding:8px 10px 8px 0;border-bottom:1px solid var(--line);vertical-align:top}#time td:nth-child(4){width:34%}#time td{white-space:nowrap}#time i{display:block;height:7px;border-radius:4px;background:var(--dim);margin-top:5px}#time .me i{background:var(--ink)}#time .me th::after{content:" ◂"}#sum{margin-top:12px}
@@ -90,15 +94,33 @@ main{display:grid;gap:30px;padding-top:6px;grid-template-columns:minmax(0,320px)
 <div id="grid"></div>
 <div class="ctl"><button id="back">Back</button><button id="step">Step</button><button id="play">Play</button><input type="range" id="cycle" min="1" value="1" aria-label="Clock cycle"><span id="now"></span></div>
 <div id="notes" aria-live="polite"></div>
+<p id="need" class="warn" hidden><span></span> <button id="where" class="link">Show where</button></p>
 <details id="why"><summary>Details</summary><div id="full"></div></details>
 <div id="look"><div id="pick" role="group" aria-label="Look inside a stage"></div><p id="said"></p></div>
 
 </section>
 <details id="more" class="band"><summary></summary><div class="cols"><div id="fsm"></div><div id="sig"></div><div id="temps"></div></div></details>
+<details id="setup" class="band"><summary>Pipeline settings, and how many NOPs you need</summary>
+<p class="dim">Match these to the exam question. The timeline and the times follow them.</p>
+<label class="pre">Start from <select id="preset"><option value="course">The lecture's pipeline: full forwarding and a hazard unit</option><option value="nounit">Full forwarding, no hazard unit</option><option value="nofwd">No forwarding, but it waits by itself</option><option value="bare">No forwarding, no hazard unit</option><option value="">My own mix</option></select></label>
+<div class="cols"><div><h3>Forwarding paths</h3>
+<label><input type="checkbox" data-p="MX"> <span>From M to X<small>MEM → EXE, for the very next instruction</small></span></label>
+<label><input type="checkbox" data-p="WX"> <span>From W to X<small>WB → EXE, for the one after that</small></span></label>
+<label><input type="checkbox" data-p="WD"> <span>From W to D<small>WB → DEC, inside the register file</small></span></label>
+<h3>Forwarding also reaches</h3>
+<label><input type="checkbox" data-p="cmp"> <span>The branch comparator</span></label>
+<label><input type="checkbox" data-p="data"> <span>The value that sw stores</span></label></div>
+<div><h3>Waiting and branches</h3>
+<label class="ask">Hazard unit: it waits<select data-p="wait"><option value="all">for every value that isn't ready</option><option value="load">only after a load, for 1 cycle</option><option value="none">never (no hazard unit)</option></select></label>
+<label class="ask">Branches are decided in<select data-p="branchIn"><option value="D">D, decode (1 lost cycle)</option><option value="X">X, execute (2 lost cycles)</option><option value="M">M, memory (3 lost cycles)</option></select></label>
+<label class="ask">The CPU guesses that a branch<select data-p="predict"><option value="not">doesn't jump</option><option value="taken">jumps</option><option value="right">does what it really does (always right)</option></select></label></div>
+<div><h3>NOPs this code needs</h3><div id="count"></div><button id="add"></button></div></div></details>
 <details id="time" class="band"><summary>How long does the program take?</summary>
 <p id="partial"><b>The program did not finish,</b> so these numbers only cover the part that ran.</p>
 <h3>Given in the question</h3>
-<div id="given"><label>Memory<input id="g-mem" type="number" min="0" step="any" inputmode="decimal"></label><label>Register read<input id="g-read" type="number" min="0" step="any" inputmode="decimal"></label><label>ALU<input id="g-alu" type="number" min="0" step="any" inputmode="decimal"></label><label>Register write<input id="g-write" type="number" min="0" step="any" inputmode="decimal"></label><label>Unit<select id="g-unit"><option>ps</option><option>ns</option></select></label><label>Pipeline decides branches in<select id="g-branchIn"><option value="X">X (2 lost cycles)</option><option value="M">M (3 lost cycles)</option></select></label></div>
+<div id="given"><label>Memory<input id="g-mem" type="number" min="0" step="any" inputmode="decimal"></label><label>Register read<input id="g-read" type="number" min="0" step="any" inputmode="decimal"></label><label>ALU<input id="g-alu" type="number" min="0" step="any" inputmode="decimal"></label><label>Register write<input id="g-write" type="number" min="0" step="any" inputmode="decimal"></label><label>Unit<select id="g-unit"><option>ps</option><option>ns</option></select></label></div>
+<p id="unfixed" class="warn"></p>
+<p class="dim rules"><span id="rules"></span> <button id="change" class="link">Change</button></p>
 <div class="cols"><div><h3>1. Length of one cycle</h3><ul id="clocks"></ul></div><div><h3>2. Number of cycles</h3><ul id="counts"></ul></div>
 <div><h3>3. Time = cycles × length of one cycle</h3>
 <table><thead><tr><th></th><th>Cycles</th><th>One cycle</th><th>Time</th><th>CPI</th></tr></thead><tbody id="answer"></tbody></table>
@@ -110,5 +132,5 @@ main{display:grid;gap:30px;padding-top:6px;grid-template-columns:minmax(0,320px)
 </style>
 <div id="guide" role="dialog" aria-modal="true" aria-labelledby="gtitle" aria-describedby="gtext" hidden><div id="spot"></div><div id="gcard"><h2 id="gtitle"></h2><p id="gtext"></p><div><span id="gcount"></span><button id="gskip" class="link">Skip</button><button id="gback">Back</button><button id="gnext">Next</button></div></div></div>
 <script src="rv.js?v=d441783195"></script>
-<script src="app.js?v=ce7f3593f3"></script>
+<script src="app.js?v=9baf9ddf9d"></script>
 </body></html>

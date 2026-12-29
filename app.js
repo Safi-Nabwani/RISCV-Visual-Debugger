@@ -1,6 +1,6 @@
 'use strict';
 {
-const { ABI, DATA, assemble, runSingle, runMulti, runPipeline, STATES, path, hex } = RV;
+const { ABI, DATA, assemble, runSingle, runMulti, runPipeline, pipeline, COST, nops, withNops, STATES, path, hex } = RV;
 const $ = id => document.getElementById(id);
 const esc = s => String(s).replace(/[&<>"']/g, c => `&#${c.charCodeAt(0)};`);
 const NAMES = { F: 'F fetch', D: 'D decode', X: 'X execute', M: 'M memory', W: 'W write back' };
@@ -89,15 +89,31 @@ loop: lw   t2, 0(t1)
       add  t3, t3, t2
       addi t1, t1, 4
       addi t0, t0, -1
-      bnez t0, loop`, { mem: 1, read: 1, alu: 2, write: 1, unit: 'ns', branchIn: 'M' }],
+      bnez t0, loop`, { mem: 1, read: 1, alu: 2, write: 1, unit: 'ns' }, { branchIn: 'M' }],
+  ['Exam style: how many NOPs?', 1, `# This CPU has full forwarding but no hazard
+# unit, so it never waits by itself.
+# How many NOPs does the code need, and where?
+.data
+nums: .word 6, 2, 9
+.text
+      li   t0, 3          # how many are left
+      mv   t1, gp
+loop: lw   t2, 0(t1)
+      sub  t3, t2, t0
+      sw   t3, 0(t1)
+      addi t1, t1, 4
+      addi t0, t0, -1
+      bnez t0, loop`, null, { wait: 'none' }],
 ];
 // What a timing question gives you. These are the lecture's numbers
-const GIVEN = { mem: 200, read: 100, alu: 200, write: 100, unit: 'ps', branchIn: 'X' };
+const GIVEN = { mem: 200, read: 100, alu: 200, write: 100, unit: 'ps' };
+const COURSE = pipeline(); // the pipeline as the lecture builds it
+const PRESETS = { course: {}, nounit: { wait: 'none' }, nofwd: { forwarding: false }, bare: { forwarding: false, wait: 'none' } };
 
-let s = { src: EXAMPLES[0][2], cpu: 'pipe', fwd: true, at: 4, hex: false, all: false, more: false, why: false, given: { ...GIVEN } };
+let s = { src: EXAMPLES[0][2], cpu: 'pipe', pl: { ...COURSE }, at: 4, hex: false, all: false, more: false, why: false, given: { ...GIVEN } };
 let ended = false;
 let pick = null; // the stage the reader chose to look inside, until the clock moves
-let prog = null, one = null, multi = null, pipe = null, timer = null, wait = null;
+let prog = null, one = null, multi = null, pipe = null, need = null, before = null, timer = null, wait = null;
 const run = () => ({ single: one, multi, pipe })[s.cpu];
 const staged = () => s.cpu !== 'single'; // instructions take several cycles
 // Addresses stay in hex even in decimal mode, where they would mean nothing
@@ -110,7 +126,8 @@ function compile() {
     prog = assemble(s.src);
     one = runSingle(prog);
     multi = runMulti(prog);
-    pipe = runPipeline(prog, { forwarding: s.fwd, branchIn: s.given.branchIn });
+    pipe = runPipeline(prog, s.pl);
+    need = nops(prog, s.pl);
     $('err').textContent = prog.insts.length ? '' : 'Write an instruction to start.';
     $('err').dataset.line = '';
   } catch (e) {
@@ -132,7 +149,7 @@ function go(at, stage = null) {
 function stop() { clearInterval(timer); timer = null; $('play').textContent = 'Play'; }
 function store() { try { localStorage.setItem('riscv-debugger', JSON.stringify(s)); } catch { /* not saved */ } }
 
-const SIGN = { add: '+', sub: '−', and: '&', or: '|', xor: '^', sll: '<<', srl: '>>>', sra: '>>', slt: '<', sltu: '< (unsigned)' };
+const SIGN = { mul: '×', mulh: '× (upper half)', mulhu: '× (upper half, unsigned)', div: '÷', divu: '÷ (unsigned)', rem: 'mod', remu: 'mod (unsigned)', add: '+', sub: '−', and: '&', or: '|', xor: '^', sll: '<<', srl: '>>>', sra: '>>', slt: '<', sltu: '< (unsigned)' };
 
 // ---- What each stage is doing, in words, with the real numbers ----
 function doing(stage, i, x, stalled) {
@@ -186,9 +203,11 @@ function brief(n) {
   if (n.type === 'stall') return `${me} waits 1 cycle: ${it} doesn't have ${reg} ready yet.`;
   if (n.type === 'forward') return `${me} gets ${reg} straight from ${it}.`;
   if (n.type === 'regfile') return `${me} reads ${reg} just as ${it} writes it.`;
+  if (n.type === 'stale') return `${me} uses a wrong ${reg}: ${it} hasn't delivered it yet, and this CPU doesn't wait.`;
   if (pipe.rows[n.row].x.stop) return 'The program stops here.';
   const lost = pipe.rows.filter(r => r.killedAt === s.at + 1).length;
-  return `${me} jumps, so ${lost ? `${lost} wrong instruction${lost > 1 ? 's are' : ' is'} thrown away` : `${s.given.branchIn === 'M' ? 3 : 2} cycles are lost`}.`;
+  const cost = COST[s.pl.branchIn];
+  return `${me} ${pipe.rows[n.row].x.target === null ? 'does not jump, but the CPU guessed that it would' : 'jumps'}, so ${lost ? `${lost} wrong instruction${lost > 1 ? 's are' : ' is'} thrown away` : `${cost} cycle${cost > 1 ? 's are' : ' is'} lost`}.`;
 }
 // ---- Multi-cycle: the controller's state, in words and as a diagram ----
 function stateStory(c) {
@@ -256,8 +275,10 @@ function drawTemps() {
     list(Object.entries(now).map(([k, v]) => [k, typeof v === 'string' ? v : num(v), why[k], v !== old[k]]));
 }
 
+// An instruction that will be thrown away may read whatever it likes
+const real = notes => notes.filter(n => n.type !== 'stale' || !pipe.rows[n.row].killedAt);
 function drawNotes() {
-  const c = run().cycles[s.at - 1], notes = c.notes || [];
+  const c = run().cycles[s.at - 1], notes = real(c.notes || []);
   const lines = [...new Set(notes.map(brief))].map(t => `<p>${esc(t)}</p>`);
   if (run().error && s.at === total()) lines.push(`<p>Stopped. ${esc(run().error)}</p>`);
   if (s.cpu === 'multi') lines.unshift(`<p>${esc(stateStory(c))}</p>`);
@@ -287,6 +308,7 @@ function drawGrid() {
   grid.style.minHeight = `${2 * pad + H * (ROWS + 1)}px`;
   let html = `<div class="now" style="grid-area:1/${s.at - from + 2}/${rows.length + 2}/auto"></div><div class="dim" style="grid-area:1/1">Cycle</div>`;
   for (let c = from; c <= to; c++) html += `<div class="c${c === s.at ? ' on' : ''}" style="grid-area:1/${c - from + 2}">${c <= total() ? c : ''}</div>`;
+  const wrong = new Set(s.cpu === 'pipe' ? pipe.cycles.flatMap((c, k) => real(c.notes).filter(n => n.type === 'stale').map(n => `${n.row}:${k + 1}`)) : []);
   rows.forEach((r, n) => {
     const dead = r.killedAt && r.killedAt <= s.at;
     html += `<div class="n${dead ? ' dead' : ''}" style="grid-area:${n + 2}/1" title="${esc(r.inst.shown)}">${esc(r.inst.shown)}</div>`;
@@ -297,7 +319,7 @@ function drawGrid() {
       const stall = held && r.cells[c - 1] === stage;
       const cls = stage === 'all' ? 'whole' : stage, text = stage === 'x' ? 'nop' : stage === 'all' ? 'F D X M W' : stage;
       const say = stage === 'x' ? 'thrown away' : stage === 'all' ? 'all five steps' : NAMES[stage];
-      html += `<button class="st ${cls}${c === s.at ? ' on' : ''}${stall ? ' stall' : ''}${c === s.at && r.id === look ? ' sel' : ''}" data-c="${c}" data-k="${stage}" style="--k:var(--${cls});grid-area:${n + 2}/${c - from + 2}" aria-label="${esc(r.inst.shown)}, cycle ${c}, ${say}" tabindex="-1">${text}</button>`;
+      html += `<button class="st ${cls}${c === s.at ? ' on' : ''}${stall ? ' stall' : ''}${wrong.has(`${r.id}:${c}`) ? ' wrong' : ''}${c === s.at && r.id === look ? ' sel' : ''}" data-c="${c}" data-k="${stage}" style="--k:var(--${cls});grid-area:${n + 2}/${c - from + 2}" aria-label="${esc(r.inst.shown)}, cycle ${c}, ${say}${wrong.has(`${r.id}:${c}`) ? ', reads a wrong value' : ''}" tabindex="-1">${text}</button>`;
     }
   });
   // Arrows for values that travel in this cycle
@@ -305,7 +327,7 @@ function drawGrid() {
   let arrows = '';
   const seen = new Set();
   for (const n of s.cpu === 'pipe' ? pipe.cycles[s.at - 1].notes : []) {
-    if (n.from === undefined || n.type === 'stall' || seen.has(n.from + ':' + n.row)) continue;
+    if (n.from === undefined || n.type === 'stall' || n.type === 'stale' || seen.has(n.from + ':' + n.row)) continue;
     seen.add(n.from + ':' + n.row);
     const a = rows.findIndex(r => r.id === n.from), b = rows.findIndex(r => r.id === n.row);
     if (a < 0 || b < 0) continue;
@@ -360,12 +382,16 @@ function drawGutter() {
 }
 
 // ---- Running time, worked out the way an exam answer is ----
+const plural = (n, one, many = one + 's') => `${n} ${n === 1 ? one : many}`;
 const tidy = n => String(Math.round(n * 1000) / 1000);
 function drawTimes() {
   const g = s.given, u = g.unit, one800 = g.mem + g.read + g.alu + g.mem + g.write, step = Math.max(g.mem, g.read, g.alu, g.write);
-  for (const k of ['mem', 'read', 'alu', 'write', 'unit', 'branchIn']) if (document.activeElement !== $('g-' + k)) $('g-' + k).value = g[k];
+  for (const k of ['mem', 'read', 'alu', 'write', 'unit']) if (document.activeElement !== $('g-' + k)) $('g-' + k).value = g[k];
   $('partial').hidden = !(one.error || multi.error || pipe.error);
-  const n = one.stats.instructions, p = pipe.stats, m = multi.stats.cycles, lost = g.branchIn === 'M' ? 3 : 2;
+  const n = one.stats.instructions, p = pipe.stats, m = multi.stats.cycles, lost = COST[s.pl.branchIn], guess = s.pl.predict;
+  $('unfixed').hidden = !need.count;
+  $('unfixed').innerHTML = `<b>On the pipeline this code goes wrong</b> until you add ${plural(need.count, 'NOP')}, so its cycles are not final.`;
+  $('rules').textContent = `Pipeline: branches are decided in ${s.pl.branchIn} (${plural(lost, 'lost cycle')}), ${{ not: 'and it guesses that they don\'t jump', taken: 'and it guesses that they jump', right: 'but its guess is always right, so none are lost' }[guess]}.`;
   $('clocks').innerHTML = `<li><b>Single-cycle:</b> one cycle must fit the slowest instruction, a load: fetch + read + ALU + memory + write.<br><span class="eq">${g.mem} + ${g.read} + ${g.alu} + ${g.mem} + ${g.write} = <b>${tidy(one800)} ${u}</b></span></li>
     <li><b>Multi-cycle and pipeline:</b> one cycle must fit the slowest step.<br><span class="eq">max(${g.mem}, ${g.read}, ${g.alu}, ${g.write}) = <b>${tidy(step)} ${u}</b></span></li>`;
   const count = { load: 0, store: 0, calculation: 0, branch: 0, jump: 0, ecall: 0 };
@@ -374,17 +400,37 @@ function drawTimes() {
   const kinds = Object.keys(each).filter(k => count[k]);
   $('counts').innerHTML = `<li><b>Single-cycle:</b> one per instruction.<br><span class="eq">${n} × 1 = <b>${n}</b></span></li>
     <li><b>Multi-cycle:</b> depends on the kind of instruction.<br><span class="eq">${kinds.map(k => `<span>${count[k]} ${many(k, count[k])} × ${each[k]}</span>`).join(' + ')} = <b>${m}</b></span></li>
-    <li><b>Pipeline:</b> one per instruction, plus 4 until the last one leaves, plus lost cycles.<br><span class="eq">${n} + 4${p.stalls ? ` + <span>${p.stalls} stall${p.stalls > 1 ? 's' : ''}</span>` : ''}${p.jumps ? ` + <span>${p.jumps} jump${p.jumps > 1 ? 's' : ''} taken × ${lost}</span>` : ''} = <b>${p.cycles}</b></span></li>`;
+    <li><b>Pipeline:</b> one per instruction, plus 4 until the last one leaves, plus lost cycles.<br><span class="eq">${n} + 4${p.stalls ? ` + <span>${p.stalls} stall${p.stalls > 1 ? 's' : ''}</span>` : ''}${p.jumps ? ` + <span>${guess === 'not' ? `${plural(p.jumps, 'jump')} taken` : plural(p.jumps, 'wrong guess', 'wrong guesses')} × ${lost}</span>` : ''} = <b>${p.cycles}</b></span></li>`;
   const rows = [['single', 'Single-cycle', n, one800], ['multi', 'Multi-cycle', m, step], ['pipe', 'Pipeline', p.cycles, step]].map(([id, name, cycles, clock]) => ({ id, name, cycles, clock, t: cycles * clock }));
   const most = Math.max(...rows.map(r => r.t)), best = rows.reduce((a, b) => b.t < a.t ? b : a), worst = rows.reduce((a, b) => b.t > a.t ? b : a);
   $('answer').innerHTML = rows.map(r => `<tr class="${r.id === s.cpu ? 'me' : ''}"><th scope="row">${r.name}</th><td>${r.cycles}</td><td>× ${tidy(r.clock)} ${u}</td><td><b>${tidy(r.t)} ${u}</b><i style="width:${(r.t / most * 100).toFixed(1)}%"></i></td><td>${(r.cycles / n).toFixed(2)}</td></tr>`).join('');
   $('sum').innerHTML = best.t === worst.t ? 'All three take the same time.' : `<b>${best.name} is the fastest:</b> ${tidy(worst.t)} ÷ ${tidy(best.t)} = ${(worst.t / best.t).toFixed(2)} times faster than ${worst.name.toLowerCase()}. CPI is cycles ÷ ${n} instructions.`;
 }
 
+// ---- Pipeline settings, and the NOPs this code needs with them ----
+const same = (a, b) => Object.keys(COURSE).every(k => a[k] === b[k]);
+function drawSetup() {
+  for (const box of $('setup').querySelectorAll('[data-p]')) { if (box.type === 'checkbox') box.checked = s.pl[box.dataset.p]; else box.value = s.pl[box.dataset.p]; }
+  $('preset').value = Object.keys(PRESETS).find(k => same(pipeline(PRESETS[k]), s.pl)) || '';
+  const n = need.count, code = i => `<code>${esc(i.shown)}</code>`;
+  $('need').hidden = !(s.cpu === 'pipe' && n);
+  $('need').firstElementChild.innerHTML = `This CPU doesn't wait for every value, so the code needs <b>${plural(n, 'NOP')}</b>.`;
+  $('count').innerHTML = s.pl.wait === 'all' ? '<p><b class="big">0</b> The CPU waits by itself whenever it has to.</p><p class="dim">To count NOPs like an exam does, set the hazard unit to "only after a load" or "none".</p>'
+    : `<p><b class="big">${need.exact ? n : `At most ${n}`}</b> ${n ? `Without ${n === 1 ? 'it' : 'them'}, the code gives wrong results on this CPU.` : 'Every value arrives in time.'}</p>` +
+      (n ? `<ul>${need.places.map(p => `<li><b>${plural(p.n, 'NOP')} ${p.above ? 'above the label of' : 'before'} line ${prog.insts[p.at].line}</b> ${code(prog.insts[p.at])}<br><span class="dim">${p.to ? `${esc(p.to.shown)} needs ${ABI[p.reg]} from ${esc(p.from.shown)}` : ''}</span></li>`).join('')}</ul><p class="dim">Counted for the path this program takes, written once each in the code.</p>` : '');
+  const fixed = n ? withNops(s.src, prog, need) : null;
+  $('add').hidden = !fixed && !before;
+  $('add').textContent = fixed ? `Add ${n === 1 ? 'it' : 'them'} to the program` : 'Take the NOPs out again';
+}
+function setPipe(change) { Object.assign(s.pl, change); before = null; compile(); store(); }
+
 function draw() {
   for (const id of ['single', 'multi', 'pipe']) $(id).setAttribute('aria-pressed', s.cpu === id);
-  $('fwd').setAttribute('aria-checked', s.fwd);
-  $('fwd').querySelector('b').textContent = s.fwd ? 'on' : 'off';
+  const paths = Number(s.pl.MX) + Number(s.pl.WX);
+  $('fwd').setAttribute('aria-checked', paths > 0);
+  $('fwd').querySelector('b').textContent = ['off', 'partly', 'on'][paths];
+  $('setup').hidden = s.cpu !== 'pipe';
+  $('setup').open = s.setup;
   $('fwd').hidden = s.cpu !== 'pipe';
   $('base').checked = s.hex;
   $('all').textContent = s.all ? 'Show fewer' : 'Show all';
@@ -402,7 +448,7 @@ function draw() {
     ended = s.at === total();
     $('back').disabled = s.at === 1;
     $('step').disabled = s.at === total();
-    drawGrid(); drawNotes(); drawLook(); drawState(); drawTimes();
+    drawGrid(); drawNotes(); drawLook(); drawState(); drawTimes(); drawSetup();
   }
   drawGutter();
 }
@@ -414,12 +460,14 @@ $('example').onchange = e => {
   const ex = EXAMPLES[e.target.value];
   if (!ex) return pickExample();
   pick = null;
-  Object.assign(s, { given: { ...(ex[3] || GIVEN) }, src: ex[2], at: s.cpu === 'pipe' ? ex[1] : 1 });
+  before = null;
+  Object.assign(s, { given: { ...(ex[3] || GIVEN) }, pl: ex[4] ? { ...COURSE, ...ex[4] } : { ...s.pl, wait: 'all', branchIn: 'X' }, src: ex[2], at: s.cpu === 'pipe' ? ex[1] : 1 });
   $('src').value = s.src; $('src').scrollTop = 0;
   compile(); store();
 };
 $('src').oninput = () => {
   s.src = $('src').value;
+  before = null;
   drawGutter(); store();
   clearTimeout(wait);
   wait = setTimeout(() => { s.at = 1; pickExample(); compile(); }, 350);
@@ -435,9 +483,20 @@ for (const k of ['mem', 'read', 'alu', 'write']) $('g-' + k).oninput = e => {
   if (good) { s.given[k] = v; drawTimes(); store(); }
 };
 $('g-unit').onchange = e => { s.given.unit = e.target.value; drawTimes(); store(); };
-$('g-branchIn').onchange = e => { s.given.branchIn = e.target.value; compile(); store(); };
+for (const box of $('setup').querySelectorAll('[data-p]')) box.onchange = () => setPipe({ [box.dataset.p]: box.type === 'checkbox' ? box.checked : box.value });
+$('preset').onchange = e => { if (e.target.value) setPipe(pipeline(PRESETS[e.target.value])); };
+$('setup').ontoggle = () => { s.setup = $('setup').open; store(); };
+const openSetup = () => { if (s.cpu !== 'pipe') $('pipe').click(); s.setup = $('setup').open = true; $('setup').scrollIntoView({ block: 'start', behavior: 'smooth' }); $('setup').querySelector('summary').focus({ preventScroll: true }); };
+$('where').onclick = $('change').onclick = openSetup;
+$('add').onclick = () => {
+  const old = before;
+  before = old === null ? s.src : null;
+  s.src = $('src').value = old ?? withNops(s.src, prog, need);
+  s.at = 1;
+  pickExample(); compile(); store();
+};
 $('pipe').onclick = cpu('pipe');
-$('fwd').onclick = () => { s.fwd = !s.fwd; compile(); store(); };
+$('fwd').onclick = () => { const on = !(s.pl.MX && s.pl.WX); setPipe({ MX: on, WX: on }); };
 $('base').onchange = e => { s.hex = e.target.checked; draw(); store(); };
 $('all').onclick = () => { s.all = !s.all; draw(); store(); };
 for (const id of ['more', 'why']) $(id).ontoggle = () => { s[id] = $(id).open; store(); };
@@ -470,7 +529,7 @@ const CARDS = [
   ['#grid', 'The timeline', 'Each row is an instruction and each column is a clock cycle. The letters are its steps: Fetch, Decode, eXecute, Memory, Write back.'],
   ['.ctl', 'Move the clock', 'Step goes forward one cycle and Back undoes it. You can also use the arrow keys or drag the slider.'],
   ['#notes', 'What just happened?', 'This line explains the current cycle: who waits, who gets a value early, and why. Open the arrow below it for more.'],
-  ['#cpus', 'Three CPUs', 'Run the same program on each one and compare. On the pipeline, try switching Forwarding off.'],
+  ['#cpus', 'Three CPUs', 'Run the same program on each one and compare. Under the timeline you can change what the pipeline can do, to match an exam question.'],
 ];
 let card = -1;
 function guide(n) {
@@ -520,7 +579,7 @@ addEventListener('scroll', placeCard, { passive: true });
 function start(old) {
   let saved = old && old.src !== undefined ? old : null;
   if (!saved) try { saved = JSON.parse(localStorage.getItem('riscv-debugger')); } catch { /* start fresh */ }
-  if (saved && typeof saved.src === 'string') s = { ...s, ...saved, given: { ...GIVEN, ...saved.given }, at: Number(saved.at) || 1 };
+  if (saved && typeof saved.src === 'string') s = { ...s, ...saved, given: { ...GIVEN, ...saved.given }, pl: { ...pipeline({ forwarding: saved.fwd !== false }), ...saved.pl }, at: Number(saved.at) || 1 };
   if (!['single', 'multi', 'pipe'].includes(s.cpu)) s.cpu = 'pipe';
   $('src').value = s.src;
   pickExample();
