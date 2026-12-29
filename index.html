@@ -127,10 +127,33 @@ main{display:grid;gap:30px;padding-top:6px;grid-template-columns:minmax(0,320px)
 <p id="sum"></p></div></div></details>
 </main>
 <style>
+#late{position:fixed;inset:auto 0 0;margin:0;padding:14px;text-align:center;background:var(--mark)}#late[hidden]{display:none}
 #guide{position:fixed;inset:0;z-index:20}#guide[hidden]{display:none}#spot{position:absolute;border-radius:12px;box-shadow:0 0 0 200vmax #00000080;transition:all .25s}
 #gcard{position:absolute;width:min(360px,calc(100vw - 24px));background:var(--bg);border-radius:12px;padding:18px 20px 14px;box-shadow:0 16px 48px #0007;transition:top .25s,left .25s}#gcard h2{font-size:20px;margin-bottom:6px}#gcard>div{display:flex;gap:8px;align-items:center;margin-top:16px}#gcount{margin-right:auto;color:var(--dim)}#gnext{background:var(--ink);color:var(--bg);border-color:var(--ink);font-weight:600}
 </style>
 <div id="guide" role="dialog" aria-modal="true" aria-labelledby="gtitle" aria-describedby="gtext" hidden><div id="spot"></div><div id="gcard"><h2 id="gtitle"></h2><p id="gtext"></p><div><span id="gcount"></span><button id="gskip" class="link">Skip</button><button id="gback">Back</button><button id="gnext">Next</button></div></div></div>
-<script src="rv.js?v=d441783195"></script>
-<script src="app.js?v=9baf9ddf9d"></script>
+<p id="late" role="alert" hidden>A new version is on its way. Please reload the page in a minute.</p>
+<script>
+// While a new version rolls out, the server can still send an old script with the new page, and browsers
+// would keep it. So check each script's fingerprint before running it, and ask again if it is an old one.
+{
+const SCRIPTS = { 'rv.js': 'd441783195', 'app.js': '9baf9ddf9d' }; // filled in by "npm run stamp"
+const add = set => document.body.append(Object.assign(document.createElement('script'), { async: false }, set));
+const print = async text => [...new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(text)))].map(b => b.toString(16).padStart(2, '0')).join('').slice(0, 10);
+async function get([name, want]) {
+  for (let n = 0; n < 10; n++) {
+    if (n > 1) await new Promise(r => setTimeout(r, 1500)); // the first retry skips an old copy this browser kept
+    try {
+      const text = await (await fetch(`${name}?v=${want}${n ? `&again=${Date.now()}` : ''}`)).text();
+      if (await print(text) === want) return text;
+    } catch { /* ask again */ }
+  }
+  throw Error(`${name} is not the version this page needs`);
+}
+const flag = (...set) => { try { return set.length ? sessionStorage.setItem('riscv-reloaded', set[0]) : sessionStorage.getItem('riscv-reloaded'); } catch { return '1'; } };
+if (location.protocol === 'file:' || !window.crypto?.subtle) for (const name in SCRIPTS) add({ src: name });
+else Promise.all(Object.entries(SCRIPTS).map(get)).then(texts => { flag(''); for (const text of texts) add({ textContent: text }); })
+  .catch(() => { if (flag()) document.getElementById('late').hidden = false; else { flag('1'); location.reload(); } }); // this page may be the old part
+}
+</script>
 </body></html>
