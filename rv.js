@@ -296,24 +296,160 @@ function checkTarget(prog, i, target) {
 const ENDLESS = `Stopped after ${LIMIT} instructions. Is there an endless loop?`;
 
 // ---------------------------------------------------------------- Single cycle
-function runSingle(prog) {
+// The datapath, wire by wire, so that any part of it can be broken. A fault is one of
+//   'cut:<wire>'             the wire is missing, so whatever it feeds reads 0
+//   'sig:<signal>:<value>'   a control signal is stuck
+//   or a name from FAULTS
+const WIRES = {
+  pc4_pc: 'PC + 4 to the PC', alu_pc: 'ALU result to the PC', pc_add: 'PC to the +4 adder', pc_imem: 'PC to IMEM', pc_a: 'PC to the ALU',
+  i_d: 'inst[11:7] to AddrD', i_a: 'inst[19:15] to AddrA', i_b: 'inst[24:20] to AddrB', i_imm: 'inst[31:7] to ImmGen',
+  rs1_a: 'first register to the ALU', rs1_cmp: 'first register to the comparator', rs2_b: 'second register to the ALU', rs2_cmp: 'second register to the comparator', rs2_mem: 'second register to DMEM',
+  imm_b: 'constant to the ALU', alu_mem: 'ALU result to DMEM', alu_wb: 'ALU result to the WB mux', mem_wb: 'DMEM to the WB mux', pc4_wb: 'PC + 4 to the WB mux', wb_d: 'WB mux to the registers',
+};
+const STUCK = { PCSel: ['+4', 'ALU'], RegWEn: ['0', '1'], ImmSel: ['I', 'S', 'B', 'U', 'J'], BrUn: ['0', '1'], BrEq: ['0', '1'], BrLT: ['0', '1'], BSel: ['Reg', 'Imm'], ASel: ['Reg', 'PC'], ALUSel: ['add'], MemRW: ['Read', 'Write'], WBSel: ['Mem', 'ALU', 'PC+4'] };
+const FAULTS = {
+  nosign: 'ImmGen fills with zeros instead of the sign bit',
+  alu0: 'Bit 0 of the ALU result is always 0',
+  swapimm: 'PC and the constant are swapped at the ALU muxes',
+  swapbits: 'Bits 0, 1 and bits 2, 3 are swapped at both ALU inputs',
+  swaprs: 'inst[19:15] and inst[24:20] are swapped',
+  inst0: 'inst[11:7] is always 0',
+};
+
+function immGen(type, word, sign) {
+  const w = word | 0, bits = (v, n) => sign ? v << 32 - n >> 32 - n : v & 2 ** n - 1;
+  switch (type) {
+    case 'S': return bits((w >>> 25) << 5 | w >>> 7 & 31, 12);
+    case 'B': return bits((w >>> 31) << 12 | (w >>> 7 & 1) << 11 | (w >>> 25 & 63) << 5 | (w >>> 8 & 15) << 1, 13);
+    case 'J': return bits((w >>> 31) << 20 | (w >>> 12 & 255) << 12 | (w >>> 20 & 1) << 11 | (w >>> 21 & 1023) << 1, 21);
+    case 'U': return w & ~4095;
+    default: return bits(w >>> 20, 12);
+  }
+}
+
+// One instruction through the whole datapath. Changes nothing: it reports what would be written.
+function datapath(i, regs, mem, pc, fault = '') {
+  const wire = (name, v) => fault === 'cut:' + name ? 0 : v;
+  const [, stuck, at] = fault.startsWith('sig:') ? fault.split(':') : [];
+  let word = encode(i);
+  if (fault === 'inst0') word &= ~(31 << 7);
+  if (fault === 'swaprs') word = word & ~(1023 << 15) | (word >>> 20 & 31) << 15 | (word >>> 15 & 31) << 20;
+  const rd = wire('i_d', word >>> 7 & 31), A = regs[wire('i_a', word >>> 15 & 31)], B = regs[wire('i_b', word >>> 20 & 31)];
+
+  const load = isLoad(i), jump = i.fmt === 'J' || i.op === 'jalr';
+  const c = { // * in the lecture's table = no effect on a healthy CPU. A real control unit still sends something
+    ImmSel: 'SBJU'.includes(i.fmt) ? i.fmt : 'I', RegWEn: 'SBE'.includes(i.fmt) ? '0' : '1', BrUn: i.op === 'bltu' || i.op === 'bgeu' ? '1' : '0',
+    ASel: 'BJ'.includes(i.fmt) || i.op === 'auipc' ? 'PC' : 'Reg', BSel: i.fmt === 'R' ? 'Reg' : 'Imm', ALUSel: 'RIH'.includes(i.fmt) || i.op === 'lui' ? i.op : 'add',
+    MemRW: isStore(i) ? 'Write' : 'Read', WBSel: load ? 'Mem' : jump ? 'PC+4' : 'ALU',
+  };
+  if (stuck in c) c[stuck] = at;
+  const x = wire('rs1_cmp', A), y = wire('rs2_cmp', B);
+  c.BrEq = x === y ? '1' : '0';
+  c.BrLT = taken(c.BrUn === '1' ? 'bltu' : 'blt', x, y) ? '1' : '0';
+  if (stuck === 'BrEq' || stuck === 'BrLT') c[stuck] = at;
+  const jumps = { beq: c.BrEq === '1', bne: c.BrEq === '0', blt: c.BrLT === '1', bltu: c.BrLT === '1', bge: c.BrLT === '0', bgeu: c.BrLT === '0' }[i.op] ?? jump;
+  c.PCSel = stuck === 'PCSel' ? at : jumps ? 'ALU' : '+4';
+
+  let imm = immGen(c.ImmSel, wire('i_imm', word), fault !== 'nosign');
+  if (i.fmt === 'H' && c.ImmSel === 'I') imm &= 31; // shifts only look at 5 bits
+  const pc4 = wire('pc_add', pc) + 4;
+  let one = c.ASel === 'PC' ? wire('pc_a', pc) : wire('rs1_a', A), two = c.BSel === 'Imm' ? wire('imm_b', imm) : wire('rs2_b', B);
+  if (fault === 'swapimm') { if (c.ASel === 'PC') one = imm; if (c.BSel === 'Imm') two = pc; }
+  if (fault === 'swapbits') [one, two] = [one, two].map(v => v & ~15 | (v & 3) << 2 | v >>> 2 & 3);
+  let out = alu(c.ALUSel, one, two);
+  if (fault === 'alu0') out &= ~1;
+
+  const where = wire('alu_mem', out), own = load || isStore(i), spot = own ? i : { op: 'lw', shown: i.shown }, addr = own ? where : where & ~3;
+  let read = null, error = null;
+  try {
+    if (load || (c.WBSel === 'Mem' && c.RegWEn === '1')) read = mem.load(load ? i : spot, addr);
+    if (c.MemRW === 'Write') mem.check(isStore(i) ? i : { op: 'sw', shown: i.shown }, addr);
+  } catch (e) { error = e.message; }
+  const wb = c.WBSel === 'Mem' ? wire('mem_wb', read ?? 0) : c.WBSel === 'ALU' ? wire('alu_wb', out) : wire('pc4_wb', pc4);
+  const back = wire('wb_d', wb), next = c.PCSel === 'ALU' ? wire('alu_pc', out) & ~1 : wire('pc4_pc', pc4);
+  return {
+    error, signals: c, nets: { pc, pc4, A, B, x, y, imm, one, two, out, read, wb, next },
+    write: c.RegWEn === '1' && rd ? { reg: rd, value: back } : null,
+    store: c.MemRW === 'Write' ? { inst: isStore(i) ? i : { op: 'sw', shown: i.shown }, at: addr, value: wire('rs2_mem', B) } : null,
+    next,
+  };
+}
+
+// What an instruction leaves behind, to compare two CPUs
+const effects = (d, regs) => d.error ? 'error' : [d.write && d.write.value !== regs[d.write.reg] ? d.write.reg + '=' + d.write.value : '', d.store ? `${d.store.inst.op} ${d.store.at >>> 0}=${d.store.value}` : '', d.next].join('|');
+
+function runSingle(prog, { fault = '' } = {}) {
   const regs = freshRegs(), mem = new Memory(prog.data), cycles = [];
   let pc = 0, error = null;
-  try {
-    while (pc < prog.end) {
-      if (cycles.length >= LIMIT) throw Error(ENDLESS);
-      const i = prog.insts[pc / 4], x = execute(i, regs[i.rs1], regs[i.rs2], mem);
-      let wrote = null, stored = null;
-      if (isLoad(i)) x.wb = mem.load(i, x.alu);
-      if (isStore(i)) stored = mem.store(i, x.alu, x.b);
-      if (i.writes) { regs[i.rd] = x.wb; wrote = { reg: i.rd, value: x.wb }; }
-      if (x.target !== null) checkTarget(prog, i, x.target);
-      cycles.push({ inst: i, x, reg: wrote, mem: stored, out: x.out, signals: signals(i, x) });
-      if (x.stop) break;
-      pc = x.target ?? pc + 4;
-    }
-  } catch (e) { error = e.message; }
+  while (pc < prog.end) {
+    if (cycles.length >= LIMIT) { error = ENDLESS; break; }
+    const i = prog.insts[(fault === 'cut:pc_imem' ? 0 : pc) / 4];
+    const c = { inst: i, x: null, reg: null, mem: null, out: null, signals: null, nets: null, should: null };
+    try {
+      if (i.fmt === 'E') {
+        c.x = execute(i, regs[i.rs1], regs[i.rs2], mem);
+        Object.assign(c, { out: c.x.out, signals: signals(i, c.x), nets: { pc, pc4: pc + 4 } });
+        cycles.push(c);
+        if (c.x.stop) break;
+        pc += 4;
+        continue;
+      }
+      const d = datapath(i, regs, mem, pc, fault), { nets: n } = d;
+      const target = d.signals.PCSel === 'ALU' ? d.next : null;
+      c.x = { a: n.A, b: n.B, alu: n.out, wb: d.write?.value ?? n.wb, target, taken: target !== null, out: null, stop: false };
+      c.nets = n;
+      if (fault) {
+        c.signals = d.signals;
+        const good = datapath(prog.insts[pc / 4], regs, mem, pc);
+        if (effects(good, regs) !== effects(d, regs)) c.should = good;
+        c.did = d;
+      } else { c.signals = signals(i, c.x); c.real = d.signals; }
+      if (d.error) { if (fault) cycles.push(c); throw Error(d.error); }
+      if (target !== null && !fault) checkTarget(prog, i, target);
+      if (d.store) c.mem = mem.store(d.store.inst, d.store.at, d.store.value);
+      if (d.write) { regs[d.write.reg] = d.write.value; c.reg = d.write; }
+      cycles.push(c);
+      pc = d.next;
+      if (fault && (pc % 4 || pc < 0 || pc > prog.end)) throw Error(`The next PC is ${hex(pc)}, where there is no instruction`);
+    } catch (e) { error = e.message; break; }
+  }
   return { cycles, regs, mem, error, stats: { cycles: cycles.length, instructions: cycles.length } };
+}
+
+// Which instructions still work with this fault? Each one runs many times with random values,
+// on the broken CPU and on a healthy one, and both must leave the same result.
+const KINDS = { 'R-type': i => i[0] === 'R', 'I-type': i => 'IH'.includes(i[0]), Loads: (i, op) => i[0] === 'L' && op !== 'jalr', Stores: i => i[0] === 'S', Branches: i => i[0] === 'B', jal: (i, op) => op === 'jal', j: (i, op) => op === 'jal', jalr: (i, op) => op === 'jalr', lui: (i, op) => op === 'lui', auipc: (i, op) => op === 'auipc' };
+function survivors(fault) {
+  let seed = 11;
+  const rnd = n => (seed = Math.imul(seed, 1103515245) + 12345 >>> 0, (seed >>> 8) % n);
+  const pick = list => list[rnd(list.length)], kinds = {};
+  const mem = new Memory(Array.from({ length: 2048 }, (_, a) => [DATA + a, a * 37 + 11 & 255])); // datapath() never writes to it
+  for (const [kind, is] of Object.entries(KINDS)) {
+    const ops = Object.keys(OPS).filter(op => is(OPS[op], op)).map(op => {
+      const [fmt] = OPS[op];
+      let fails = 0, example = null;
+      const N = 80;
+      for (let k = 0; k < N; k++) {
+        const regs = new Int32Array(32).map((_, r) => r ? pick([rnd(9), rnd(200) - 100, rnd(2 ** 24) * 256 | 0]) : 0);
+        const i = { op, fmt, rd: kind === 'j' ? 0 : 5 + rnd(3), rs1: 8 + rnd(3), rs2: 11 + rnd(3), imm: 0, uses: [], writes: 0, addr: 0 };
+        if (rnd(3) === 0) regs[i.rs2] = regs[i.rs1];
+        const size = SIZE[op] || 1, wide = { B: 12, J: 20 }[fmt];
+        i.imm = fmt === 'H' ? rnd(32) : fmt === 'U' ? rnd(2 ** 20) : wide ? (rnd(60) - 30) * 4 || 8 : (rnd(120) - 60) * size;
+        if (SIZE[op]) regs[i.rs1] = DATA + 1024 + rnd(64) * size;
+        const pc = 400 + 4 * rnd(200), r = n => ABI[n];
+        i.shown = fmt === 'R' ? `${op} ${r(i.rd)}, ${r(i.rs1)}, ${r(i.rs2)}` : fmt === 'S' ? `${op} ${r(i.rs2)}, ${i.imm}(${r(i.rs1)})` : fmt === 'L' ? `${op} ${r(i.rd)}, ${i.imm}(${r(i.rs1)})`
+          : fmt === 'B' ? `${op} ${r(i.rs1)}, ${r(i.rs2)}, ${i.imm}` : 'JU'.includes(fmt) ? `${op} ${r(i.rd)}, ${i.imm}` : `${op} ${r(i.rd)}, ${r(i.rs1)}, ${i.imm}`;
+        const good = datapath(i, regs, mem, pc), bad = datapath(fault === 'cut:pc_imem' ? { ...i, op: 'addi', fmt: 'I', rd: 0, rs1: 0, imm: 0 } : i, regs, mem, pc, fault);
+        if (effects(good, regs) === effects(bad, regs)) continue;
+        fails++;
+        const weight = Math.abs(regs[i.rs1]) + Math.abs(regs[i.rs2]) + Math.abs(i.imm); // small numbers explain best
+        if (!example || weight < example.weight) example = { weight, inst: i, a: regs[i.rs1], b: regs[i.rs2], good, did: bad, pc };
+      }
+      return { op, fails, always: fails === N, example };
+    });
+    kinds[kind] = { ok: ops.every(o => !o.fails), ops };
+  }
+  return kinds;
 }
 
 // Control signals, named and valued as in the lecture 10 truth table. * = doesn't matter
@@ -661,7 +797,7 @@ function withNops(src, prog, { places }) {
   return lines.join('\n');
 }
 
-const RV = { ABI, DATA, STACK, hex, assemble, encode, runSingle, runMulti, runPipeline, pipeline, COST, nops, withNops, STATES, path, AsmError };
+const RV = { ABI, DATA, STACK, hex, assemble, encode, runSingle, runMulti, runPipeline, pipeline, COST, nops, withNops, WIRES, STUCK, FAULTS, survivors, STATES, path, AsmError };
 if (typeof module === 'object' && module.exports) module.exports = RV;
 else root.RV = RV;
 })(typeof self === 'object' ? self : this);

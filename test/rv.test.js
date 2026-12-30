@@ -327,3 +327,42 @@ test('the NOP count really is the smallest: compared with trying every placement
     assert.equal(fits(found), true, body.join('\n') + JSON.stringify(options));
   }
 });
+
+// ---- Broken single-cycle CPUs ----
+const { survivors, WIRES, STUCK, FAULTS } = require('../rv.js');
+const broken = (src, fault) => runSingle(assemble(src), { fault });
+const fails = fault => Object.entries(survivors(fault)).filter(([, k]) => !k.ok).map(([kind]) => kind);
+
+test('a healthy CPU passes its own check, and every fault breaks something', () => {
+  assert.deepEqual(fails(''), []);
+  for (const wire of Object.keys(WIRES)) assert.notEqual(fails('cut:' + wire).length, 0, wire);
+  for (const [name, values] of Object.entries(STUCK)) for (const v of values) assert.notEqual(fails(`sig:${name}:${v}`).length, 0, name + v);
+  for (const name of Object.keys(FAULTS)) assert.notEqual(fails(name).length, 0, name);
+});
+
+test('each missing part breaks exactly the instructions that use it', () => {
+  assert.deepEqual(fails('sig:MemRW:Read'), ['Stores']);
+  assert.deepEqual(fails('cut:mem_wb'), ['Loads']);
+  assert.deepEqual(fails('cut:rs2_b'), ['R-type']);
+  assert.deepEqual(fails('cut:rs1_cmp'), ['Branches']);
+  assert.deepEqual(fails('cut:pc4_wb'), ['jal', 'jalr']); // j writes no register, so it still works
+  assert.deepEqual(fails('cut:alu_pc'), ['Branches', 'jal', 'j', 'jalr']);
+  assert.deepEqual(survivors('sig:BrUn:0').Branches.ops.filter(o => o.fails).map(o => o.op), ['bltu', 'bgeu']);
+});
+
+test('swapped register fields only hurt where the order matters', () => {
+  const failing = survivors('swaprs')['R-type'].ops.filter(o => o.fails).map(o => o.op);
+  for (const op of ['add', 'xor', 'or', 'and', 'mul']) assert.ok(!failing.includes(op), op);
+  for (const op of ['sub', 'sll', 'slt']) assert.ok(failing.includes(op), op);
+});
+
+test('a broken CPU computes the wrong values that it would in hardware', () => {
+  assert.equal(reg(broken('li t0, -2', 'nosign'), 't0'), 0xffe);
+  assert.equal(reg(broken('li t0, 0x40\nslli t0, t0, 1', 'swapbits'), 't0'), 0x400);
+  assert.equal(reg(broken('li t0, 7', 'alu0'), 't0'), 6);
+  assert.equal(reg(broken('li t0, 7\nmv t1, t0', 'cut:i_d'), 't1'), 0);
+  const r = broken('li t0, 1\naddi t0, t0, 1', 'cut:rs1_a');
+  assert.equal(r.cycles[0].should, null); // x0 is 0 anyway
+  assert.equal(r.cycles[1].should.write.value, 2);
+  assert.match(broken('here: j here2\nnop\nhere2: j here', 'nosign').error, /next PC/);
+});
