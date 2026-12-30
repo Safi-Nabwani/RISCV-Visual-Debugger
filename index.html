@@ -58,7 +58,7 @@ main{display:grid;gap:16px;padding-top:0;grid-template-columns:minmax(0,350px) m
 #path .pill{animation:show .12s ease-out var(--t) backwards}#path .pill rect{fill:#100e18;stroke:var(--k);stroke-width:1.500}#path .pill text{font:600 15px var(--mono);fill:var(--k)}
 #path .pill .long{font-size:13px}
 #path .sig{cursor:pointer}#path .sig rect{fill:transparent}#path .sig:hover rect{fill:#3a2c6b}#path .sig text{font-size:13px;pointer-events:none}#path .sig .v{fill:#cbbcff}#path .sig.idle .v{fill:#6d6785}#path .sig.bad rect{fill:#4a1f24;stroke:var(--X)}#path .sig.bad text{fill:#ffb3aa}
-#path .cut{stroke:var(--X);stroke-width:3;stroke-dasharray:7 6}#path .cross{stroke:#fff;stroke-width:4;stroke-linecap:round}#path .hits path{stroke:transparent;stroke-width:16;cursor:pointer;pointer-events:stroke}#path .hits path:hover{stroke:#ff756640}#path .still,#path .still *{animation:none!important}
+#path .cut{stroke:var(--X);stroke-width:3;stroke-dasharray:7 6}#path .cross{stroke:#fff;stroke-width:4;stroke-linecap:round}#path .hits path{stroke:transparent;stroke-width:14;cursor:pointer;pointer-events:stroke}#path .hits path:hover{stroke:#ff756659}#path .still,#path .still *{animation:none!important}
 #tip{font-size:14px;margin-top:10px;min-height:44px;padding:10px 0}#hurt{margin-top:10px;min-height:44px;width:fit-content}.seg{display:flex;border:1px solid var(--line);border-radius:10px;overflow:hidden}.seg button{border:0;border-radius:0;height:34px;background:none;color:var(--dim)}.seg button[aria-pressed=true]{background:var(--deep);color:#fff}
 #rg .bad{background:#4a1f24;box-shadow:inset 3px 0 var(--X)}#fault{width:100%;margin-bottom:10px}#break ul{list-style:none;padding:0;margin:0 0 18px}#break li{padding:7px 0;border-top:1px solid var(--line)}#break code{font:600 15px var(--mono)}#break .bad b{color:#ff9d92}#break .ok{display:flex;flex-wrap:wrap;gap:6px}#break .ok span{border:1px solid color-mix(in srgb,var(--W) 45%,transparent);color:var(--W);border-radius:8px;padding:2px 10px}
 #grid .now{background:linear-gradient(#a78bfa26,#a78bfa0a);height:auto;border-radius:10px}#grid svg{position:absolute;inset:0;width:100%;height:100%;pointer-events:none;filter:drop-shadow(0 0 5px var(--accent))}#grid .wire{fill:none;stroke:#d6c8ff;stroke-width:2.5;stroke-dasharray:1;animation:flow .45s ease-out}#grid .head{fill:#d6c8ff;animation:arrive .45s}#grid .still *{animation:none}@keyframes arrive{0%,80%{opacity:0}to{opacity:1}}@keyframes flow{from{stroke-dashoffset:1}to{stroke-dashoffset:0}}
@@ -167,7 +167,7 @@ main{display:grid;gap:16px;padding-top:0;grid-template-columns:minmax(0,350px) m
 // While a new version rolls out, the server can still send an old script with the new page, and browsers
 // would keep it. So check each script's fingerprint before running it, and ask again if it is an old one.
 {
-const SCRIPTS = { 'rv.js': '683ae5d013', 'datapath.js': '519eda6f0f', 'app.js': 'aa7eef41fe' }; // filled in by "npm run stamp"
+const SCRIPTS = { 'rv.js': '683ae5d013', 'datapath.js': '320ee1685e', 'app.js': 'aa7eef41fe' }; // filled in by "npm run stamp"
 const add = set => document.body.append(Object.assign(document.createElement('script'), { async: false }, set));
 const print = async text => [...new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(text)))].map(b => b.toString(16).padStart(2, '0')).join('').slice(0, 10);
 async function get([name, want]) {

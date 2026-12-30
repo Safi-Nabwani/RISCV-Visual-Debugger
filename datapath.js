@@ -4,18 +4,19 @@
 const drawDatapath = (() => {
   const { ABI, WIRES } = RV;
   const esc = s => String(s).replace(/[&<>"']/g, c => `&#${c.charCodeAt(0)};`);
-  // Each wire: its corners, the stage that colors it, and when it lights up
+  // Each wire: its corners from the source, the stage that colors it, when it lights up, and the fork where
+  // it leaves the wires that share its source. Only the part after the fork belongs to this wire alone.
   const LINES = {
-    pc_imem: ['180,188 205,188', 'F', 0], pc_add: ['180,188 180,98 205,98', 'F', 0], pc_a: ['180,188 180,126 742,126 742,143 772,143', 'F', 2],
-    i_d: ['318,215 318,190 400,190', 'D', 1], i_a: ['318,215 318,225 400,225', 'D', 1], i_b: ['318,215 318,260 400,260', 'D', 1], i_imm: ['318,215 318,404 410,404', 'D', 1],
-    rs1_a: ['520,215 552,215 552,183 772,183', 'D', 2], rs1_cmp: ['520,215 592,215', 'D', 2],
-    rs2_b: ['520,260 568,260 568,305 722,305 722,275 772,275', 'D', 2], rs2_cmp: ['520,260 592,260', 'D', 2], rs2_mem: ['520,260 568,260 568,352 1014,352 1014,282 1045,282', 'D', 3],
+    pc_imem: ['166,188 205,188', 'F', 0, '176,188'], pc_add: ['166,188 176,188 176,98 205,98', 'F', 0, '176,126'], pc_a: ['166,188 176,188 176,126 742,126 742,143 772,143', 'F', 2, '176,126'],
+    i_d: ['318,215 318,190 400,190', 'D', 1, '318,215'], i_a: ['318,215 318,225 400,225', 'D', 1, '318,225'], i_b: ['318,215 318,260 400,260', 'D', 1, '318,260'], i_imm: ['318,215 318,404 410,404', 'D', 1, '318,404'],
+    rs1_a: ['520,215 546,215 546,183 772,183', 'D', 2, '546,215'], rs1_cmp: ['520,215 592,215', 'D', 2, '546,215'],
+    rs2_b: ['520,260 546,260 546,305 722,305 722,275 772,275', 'D', 2, '546,305'], rs2_cmp: ['520,260 592,260', 'D', 2, '546,260'], rs2_mem: ['520,260 546,260 546,352 1014,352 1014,282 1045,282', 'D', 3, '546,305'],
     imm_b: ['492,404 744,404 744,315 772,315', 'D', 2],
-    alu_mem: ['950,228 1045,228', 'X', 4], alu_wb: ['950,228 994,228 994,130 1172,130 1172,222 1215,222', 'X', 4], alu_pc: ['950,228 994,228 994,64 44,64 44,168 62,168', 'X', 4],
-    mem_wb: ['1145,256 1215,256', 'M', 5], pc4_wb: ['245,98 262,98 262,40 1192,40 1192,190 1215,190', 'F', 4],
-    wb_d: ['1241,228 1262,228 1262,16 376,16 376,158 400,158', 'W', 6], pc4_pc: ['245,98 262,98 262,40 30,40 30,208 62,208', 'F', 5],
+    alu_mem: ['950,228 1045,228', 'X', 4, '994,228'], alu_wb: ['950,228 994,228 994,130 1172,130 1172,222 1215,222', 'X', 4, '994,130'], alu_pc: ['950,228 994,228 994,64 44,64 44,168 62,168', 'X', 4, '994,130'],
+    mem_wb: ['1145,256 1215,256', 'M', 5], pc4_wb: ['245,98 262,98 262,40 1192,40 1192,190 1215,190', 'F', 4, '262,40'],
+    wb_d: ['1241,228 1262,228 1262,16 376,16 376,158 400,158', 'W', 6], pc4_pc: ['245,98 262,98 262,40 30,40 30,208 62,208', 'F', 5, '262,40'],
   };
-  const FIXED = { inst: ['290,215 318,215', 'F', 0.6], a_alu: ['798,163 885,163', 'X', 3], b_alu: ['798,295 885,295', 'X', 3], npc: ['88,188 112,188', 'F', 6], ctl: ['318,404 318,492', 'D', 1] };
+  const FIXED = { inst: ['290,215 318,215', 'F', 0.6], a_alu: ['798,163 885,163', 'X', 3], b_alu: ['798,295 885,295', 'X', 3], npc: ['88,188 112,188', 'F', 6], ctl: ['318,215 318,492', 'D', 1] };
   // Control signals: where each one leaves the control unit and what it steers. BrEq and BrLT come in
   const SIGNALS = {
     PCSel: ['75,492 75,226', 75], ImmSel: ['450,492 450,432', 450], RegWEn: ['510,492 510,310', 510], BrUn: ['607,492 607,283', 607], BrEq: ['643,283 643,492', 643], BrLT: ['679,283 679,492', 679],
@@ -39,6 +40,14 @@ const drawDatapath = (() => {
     if (write) on.add('i_d').add('wb_d').add({ Mem: 'mem_wb', ALU: 'alu_wb', 'PC+4': 'pc4_wb' }[g.WBSel]);
     return on;
   }
+  // Splits a wire at its fork: [shared part, own part]
+  function split([p, , , fork]) {
+    if (!fork) return ['', p];
+    const at = p.split(' '), xy = q => q.split(',').map(Number), [fx, fy] = xy(fork);
+    const on = at.findIndex((q, k) => { if (!k) return false; const [[a, b], [c, d]] = [xy(at[k - 1]), xy(q)]; return fx >= Math.min(a, c) && fx <= Math.max(a, c) && fy >= Math.min(b, d) && fy <= Math.max(b, d); });
+    const rest = at.slice(on).filter(q => q !== fork);
+    return [[...at.slice(0, on), fork].join(' '), [fork, ...rest].join(' ')];
+  }
   const path = p => 'M' + p.split(' ').join('L');
   function middle(p) { // of the longest straight piece
     const at = p.split(' ').map(q => q.split(',').map(Number));
@@ -50,6 +59,8 @@ const drawDatapath = (() => {
     const at = p.split(' ').map(q => q.split(',').map(Number)), [[x0, y0], [x, y]] = at.slice(-2);
     return x !== x0 ? `M${x} ${y}l-9 -5v10z` : y > y0 ? `M${x} ${y}l-5 -9h10z` : `M${x} ${y}l-5 9h10z`;
   }
+
+  const NODES = [...new Set(Object.values(LINES).map(l => l[3]).filter(Boolean))].map(q => { const [x, y] = q.split(','); return `<circle cx="${x}" cy="${y}" r="4"/>`; }).join('');
 
   return function draw(c, { num, fault = '', was = null }) {
     const on = lit(c), n = c.nets, i = c.inst, shown = new Set();
@@ -64,8 +75,14 @@ const drawDatapath = (() => {
       dim += `<path d="${path(p)}"/>`;
       if (live) bright += `<g class="live ${stage} ${late(id, t)}><path d="${path(p)}" pathLength="1" class="run"/><path d="${head(p)}" class="tip"/></g>`;
       else if (id !== cut) dim += `<path d="${head(p)}" class="tip"/>`;
-      if (id === cut) { const [x, y] = middle(p); bright += `<path d="${path(p)}" class="cut"/><path d="M${x - 9} ${y - 9}l18 18M${x + 9} ${y - 9}l-18 18" class="cross"/>`; }
-      if (WIRES[id]) hits += `<path d="${path(p)}" data-w="${id}"><title>${esc(WIRES[id])}</title></path>`;
+      const [shared, own] = split(all[id]);
+      if (id === cut) {
+        const [x, y] = middle(own);
+        // The signal still gets as far as the fork
+        if (on.has(id) && shared) bright += `<g class="live ${stage} ${late('to ' + id, t)}><path d="${path(shared)}" pathLength="1" class="run"/></g>`;
+        bright += `<path d="${path(own)}" class="cut"/><path d="M${x - 7} ${y - 7}l14 14M${x + 7} ${y - 7}l-14 14" class="cross"/>`;
+      }
+      if (WIRES[id]) hits += `<path d="${path(own)}" data-w="${id}"><title>${esc(WIRES[id])}</title></path>`;
     }
     let sig = '';
     for (const [name, [p, x]] of Object.entries(SIGNALS)) {
@@ -100,7 +117,7 @@ const drawDatapath = (() => {
     const both = i.fmt === 'B' && n ? `${num(n.x)} ? ${num(n.y)}` : '';
     const text = `Datapath for ${i.shown}. ` + [...on].filter(id => WIRES[id]).map(id => WIRES[id]).join(', ') + '.';
     const svg = `<svg viewBox="0 0 1280 556" role="img" aria-label="${esc(text)}">
-<g class="dim">${dim}</g><g class="nodes"><circle cx="180" cy="188" r="4"/><circle cx="318" cy="215" r="4"/><circle cx="552" cy="215" r="4"/><circle cx="568" cy="260" r="4"/><circle cx="994" cy="228" r="4"/><circle cx="262" cy="40" r="4"/></g>
+<g class="dim">${dim}</g><g class="nodes">${NODES}</g>
 <g>${bright}</g>
 ${mux(62, 148, 80, [[168, 1], [208, 0]])}${box(112, 148, 54, 80, 'PC')}<text x="139" y="202" class="v">${n ? n.pc : ''}</text>
 <path d="M205 80L245 88V108L205 116z" class="box"/><text x="225" y="103" class="title">+4</text>
