@@ -1,5 +1,6 @@
 'use strict';
 // Draws the single-cycle datapath for one clock cycle, with the wires that matter lit in the order they are used.
+// `was` is what the last picture of this same cycle showed. Those parts stay still, and only new ones move in.
 const drawDatapath = (() => {
   const { ABI, WIRES } = RV;
   const esc = s => String(s).replace(/[&<>"']/g, c => `&#${c.charCodeAt(0)};`);
@@ -50,14 +51,18 @@ const drawDatapath = (() => {
     return x !== x0 ? `M${x} ${y}l-9 -5v10z` : y > y0 ? `M${x} ${y}l-5 -9h10z` : `M${x} ${y}l-5 9h10z`;
   }
 
-  return function draw(c, { num, fault = '', still = false }) {
-    const on = lit(c), n = c.nets, i = c.inst, late = t => `style="--t:${(t * .2).toFixed(2)}s"`;
+  return function draw(c, { num, fault = '', was = null }) {
+    const on = lit(c), n = c.nets, i = c.inst, shown = new Set();
+    const all = { ...FIXED, ...LINES };
     const cut = fault.startsWith('cut:') ? fault.slice(4) : '', [, stuck] = fault.startsWith('sig:') ? fault.split(':') : [], part = PARTS[fault];
+    // When a click changes something, the first new wire starts right away
+    const start = was ? Math.min(...[...on].filter(id => id !== cut && !was.has(id)).map(id => all[id][2]), 9) : 0;
+    const late = (key, t) => { shown.add(key); return was?.has(key) ? 'still"' : `" style="--t:${(Math.max(0, t - start) * .2).toFixed(2)}s"`; };
     let dim = '', bright = '', pills = '', hits = '';
-    for (const [id, [p, stage, t]] of Object.entries({ ...FIXED, ...LINES })) {
+    for (const [id, [p, stage, t]] of Object.entries(all)) {
       const live = on.has(id) && id !== cut;
       dim += `<path d="${path(p)}"/>`;
-      if (live) bright += `<g class="live ${stage}" ${late(t)}><path d="${path(p)}" pathLength="1" class="run"/><path d="${head(p)}" class="tip"/></g>`;
+      if (live) bright += `<g class="live ${stage} ${late(id, t)}><path d="${path(p)}" pathLength="1" class="run"/><path d="${head(p)}" class="tip"/></g>`;
       else if (id !== cut) dim += `<path d="${head(p)}" class="tip"/>`;
       if (id === cut) { const [x, y] = middle(p); bright += `<path d="${path(p)}" class="cut"/><path d="M${x - 9} ${y - 9}l18 18M${x + 9} ${y - 9}l-18 18" class="cross"/>`; }
       if (WIRES[id]) hits += `<path d="${path(p)}" data-w="${id}"><title>${esc(WIRES[id])}</title></path>`;
@@ -71,7 +76,7 @@ const drawDatapath = (() => {
     }
     const pill = (x, y, v, stage, t) => {
       const s = num(v), long = s.length > 8, w = s.length * (long ? 7.8 : 9) + (long ? 10 : 14);
-      pills += `<g class="pill ${stage}" ${late(t + 1)}><rect x="${x - w / 2}" y="${y - 12}" width="${w}" height="24" rx="7"/><text x="${x}" y="${y + 5}"${long ? ' class="long"' : ''}>${esc(s)}</text></g>`;
+      pills += `<g class="pill ${stage} ${late(`${x},${y}:${s}`, t + 1)}><rect x="${x - w / 2}" y="${y - 12}" width="${w}" height="24" rx="7"/><text x="${x}" y="${y + 5}"${long ? ' class="long"' : ''}>${esc(s)}</text></g>`;
     };
     const has = id => on.has(id) && id !== cut;
     if (n && i.fmt !== 'E') {
@@ -94,7 +99,7 @@ const drawDatapath = (() => {
     const mux = (x, y, h, pins, cls = '') => `<path d="M${x} ${y}L${x + 26} ${y + 14}V${y + h - 14}L${x} ${y + h}z" class="box ${cls}"/>` + pins.map(([py, t]) => `<text x="${x + 5}" y="${py + 5}" class="pin">${t}</text>`).join('');
     const both = i.fmt === 'B' && n ? `${num(n.x)} ? ${num(n.y)}` : '';
     const text = `Datapath for ${i.shown}. ` + [...on].filter(id => WIRES[id]).map(id => WIRES[id]).join(', ') + '.';
-    return `<svg viewBox="0 0 1280 556" role="img" aria-label="${esc(text)}" class="${still ? 'still' : ''}">
+    const svg = `<svg viewBox="0 0 1280 556" role="img" aria-label="${esc(text)}">
 <g class="dim">${dim}</g><g class="nodes"><circle cx="180" cy="188" r="4"/><circle cx="318" cy="215" r="4"/><circle cx="552" cy="215" r="4"/><circle cx="568" cy="260" r="4"/><circle cx="994" cy="228" r="4"/><circle cx="262" cy="40" r="4"/></g>
 <g>${bright}</g>
 ${mux(62, 148, 80, [[168, 1], [208, 0]])}${box(112, 148, 54, 80, 'PC')}<text x="139" y="202" class="v">${n ? n.pc : ''}</text>
@@ -110,5 +115,6 @@ ${box(1045, 190, 100, 118, 'DMEM')}<text x="1051" y="233" class="pin">Addr</text
 ${mux(1215, 168, 122, [[190, 2], [222, 1], [256, 0]])}
 <rect x="24" y="492" width="1240" height="56" rx="10" class="box ctl"/><text x="250" y="525" class="title">Control</text>${sig}
 ${pills}<g class="hits">${hits}</g></svg>`;
+    return { svg, shown };
   };
 })();

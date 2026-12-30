@@ -335,13 +335,14 @@ function mistake({ inst, should: good, did }) {
   if (did.next !== good.next) out.push(`the next PC is ${did.next} instead of ${good.next}`);
   return out.length ? `${me} goes wrong: ${out.join(', and ')}.` : '';
 }
-let shown = '';
+let pictured = {}; // the cycle that the datapath shows, and what is lit in it
 function drawPath() {
   const here = s.cpu === 'single', path = here && s.view === 'path';
   $('view').hidden = !here;
   for (const b of $('view').children) b.setAttribute('aria-pressed', b.dataset.v === s.view);
   $('title').textContent = path ? 'Datapath' : 'Timeline';
-  $('path').hidden = $('tip').hidden = !path;
+  $('path').hidden = !path;
+  $('tip').hidden = !path || !!s.fault; // the fault takes its place, so nothing jumps
   $('grid').hidden = path;
   $('hurt').hidden = !(here && s.fault);
   $('break').hidden = !here;
@@ -349,9 +350,10 @@ function drawPath() {
   if (!here) return;
   $('hurt').firstElementChild.innerHTML = `<b>Broken CPU.</b> ${esc(faultName(s.fault || 'nosign'))}.`;
   if (path) {
-    const scene = [s.at, s.src, s.fault].join('|'), still = scene === shown;
-    shown = scene;
-    $('path').innerHTML = drawDatapath(run().cycles[s.at - 1], { num, fault: s.fault, still });
+    const scene = s.at + '|' + s.src;
+    const { svg, shown } = drawDatapath(run().cycles[s.at - 1], { num, fault: s.fault, was: scene === pictured.scene ? pictured.shown : null });
+    $('path').innerHTML = svg;
+    pictured = { scene, shown };
   }
   drawBroken();
 }
@@ -373,7 +375,7 @@ function drawBroken() {
 function setFault(f) { s.fault = f; if (f && s.cpu !== 'single') s.cpu = 'single'; compile(); store(); }
 
 // ---- The timeline: instructions down, clock cycles across ----
-let drawn = '';
+let drawn = {}; // the cycle that the timeline shows, and its arrows
 function drawGrid() {
   const grid = $('grid');
   if (grid.hidden) return;
@@ -407,6 +409,8 @@ function drawGrid() {
   });
   // Arrows for values that travel in this cycle
   const w = (wide - 2 * pad - name) / cols, x = pad + name + (s.at - from + 1) * w - 4;
+  // Each arrow draws itself once per cycle. A click that doesn't change it must not draw it again
+  const scene = [s.at, s.cpu, s.src].join('|'), was = scene === drawn.scene ? drawn.arrows : new Set();
   let arrows = '';
   const seen = new Set();
   for (const n of s.cpu === 'pipe' ? pipe.cycles[s.at - 1].notes : []) {
@@ -415,12 +419,10 @@ function drawGrid() {
     const a = rows.findIndex(r => r.id === n.from), b = rows.findIndex(r => r.id === n.row);
     if (a < 0 || b < 0) continue;
     const y1 = pad + H * (a + 1.5), y2 = pad + H * (b + 1.5), d = x + 6 + 7 * (seen.size - 1);
-    arrows += `<path d="M${x} ${y1}H${d + 6}V${y2}H${x + 5}" pathLength="1" class="wire"/><path d="M${x - 1} ${y2}l9 -5v10z" class="head"/>`;
+    arrows += `<g${was.has(n.from + ':' + n.row) ? ' class="still"' : ''}><path d="M${x} ${y1}H${d + 6}V${y2}H${x + 5}" pathLength="1" class="wire"/><path d="M${x - 1} ${y2}l9 -5v10z" class="head"/></g>`;
   }
-  // Draw the arrows once per cycle. A click that only looks around must not draw them again
-  const scene = [s.at, s.cpu, s.src, JSON.stringify(s.pl)].join('|'), still = scene === drawn;
-  drawn = scene;
-  grid.innerHTML = html + (arrows ? `<svg aria-hidden="true"${still ? ' class="still"' : ''}>${arrows}</svg>` : '');
+  drawn = { scene, arrows: seen };
+  grid.innerHTML = html + (arrows ? `<svg aria-hidden="true">${arrows}</svg>` : '');
 }
 
 // ---- The score so far ----
