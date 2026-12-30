@@ -294,6 +294,7 @@ function drawNotes() {
 }
 
 // ---- The timeline: instructions down, clock cycles across ----
+let drawn = '';
 function drawGrid() {
   const grid = $('grid'), wide = grid.clientWidth || 600, phone = wide < 520;
   const name = phone ? 118 : 190, col = staged() ? (phone ? 34 : 50) : (phone ? 62 : 104), pad = phone ? 11 : 15, H = 42;
@@ -334,7 +335,10 @@ function drawGrid() {
     const y1 = pad + H * (a + 1.5), y2 = pad + H * (b + 1.5), d = x + 6 + 7 * (seen.size - 1);
     arrows += `<path d="M${x} ${y1}H${d + 6}V${y2}H${x + 5}" pathLength="1" class="wire"/><path d="M${x - 1} ${y2}l9 -5v10z" class="head"/>`;
   }
-  grid.innerHTML = html + (arrows ? `<svg aria-hidden="true">${arrows}</svg>` : '');
+  // Draw the arrows once per cycle. A click that only looks around must not draw them again
+  const scene = [s.at, s.cpu, s.src, JSON.stringify(s.pl)].join('|'), still = scene === drawn;
+  drawn = scene;
+  grid.innerHTML = html + (arrows ? `<svg aria-hidden="true"${still ? ' class="still"' : ''}>${arrows}</svg>` : '');
 }
 
 // ---- The score so far ----
@@ -476,8 +480,12 @@ function draw() {
 const GROUPS = [['Learn one thing', [0, 1, 2, 3]], ['Exam style', [7, 6]], ['Whole programs', [4, 5]]];
 $('example').innerHTML = '<option value="">My program</option>' + GROUPS.map(([g, list]) => `<optgroup label="${g}">${list.map(i => `<option value="${i}">${EXAMPLES[i][0]}</option>`).join('')}</optgroup>`).join('');
 const pickFrom = i => { $('example').value = i; $('example').onchange({ target: $('example') }); };
-$('examples').onclick = e => { const k = e.target.dataset.ex; if (k) pickFrom(k === 'nops' ? 7 : 6); };
-const pickExample = () => { const i = EXAMPLES.findIndex(e => e[2] === s.src); $('example').value = i < 0 ? '' : i; };
+$('examples').onclick = e => { const k = e.target.dataset.ex; if (k) pickFrom(EXAM[k]); };
+const EXAM = { nops: 7, times: 6 };
+const pickExample = () => { const i = EXAMPLES.findIndex(e => e[2] === s.src); $('example').value = i < 0 ? '' : i;
+  $('exam').hidden = !GROUPS[1][1].includes(i); // the exam buttons belong to the exam examples
+  for (const b of $('exam').querySelectorAll('button')) b.setAttribute('aria-pressed', EXAM[b.dataset.ex] === i);
+};
 $('example').onchange = e => {
   const ex = EXAMPLES[e.target.value];
   if (!ex) return pickExample();
@@ -487,7 +495,7 @@ $('example').onchange = e => {
   if (ex[3]) $('time').open = true;
   Object.assign(s, { given: { ...(ex[3] || GIVEN) }, pl: ex[4] ? { ...COURSE, ...ex[4] } : { ...s.pl, wait: 'all', branchIn: 'X' }, src: ex[2], at: s.cpu === 'pipe' ? ex[1] : 1 });
   $('src').value = s.src; $('src').scrollTop = 0;
-  compile(); store();
+  pickExample(); compile(); store();
 };
 $('src').oninput = () => {
   s.src = $('src').value;

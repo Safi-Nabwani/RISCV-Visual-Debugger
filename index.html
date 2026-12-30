@@ -30,6 +30,7 @@ header{position:relative;display:flex;gap:14px;align-items:center;padding-bottom
 main{display:grid;gap:16px;padding-top:0;grid-template-columns:minmax(0,350px) minmax(0,1fr);align-items:start}
 #choose{grid-column:1/-1;display:grid;gap:16px;grid-template-columns:subgrid;align-items:stretch}
 #examples{display:grid;gap:10px;align-content:center;padding:14px 18px}#example{width:100%}#examples p{display:flex;flex-wrap:wrap;gap:6px 8px;align-items:center;font-size:14px;color:var(--dim)}#examples p button{height:32px;padding:0 12px;border-radius:16px;font-size:14px;color:var(--ink);background:var(--tint);border-color:#4a3c80}
+#exam button[aria-pressed=true]{background:var(--deep);border-color:#9a80fa}
 #cpus{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px}#cpus button{height:auto;min-height:92px;display:grid;grid-template-columns:auto 1fr;gap:4px 14px;align-content:center;align-items:center;text-align:left;padding:12px 18px;background:var(--card);border-radius:16px}
 #cpus b{font-weight:800;font-size:17px;line-height:1.25}#cpus small{display:block;font-size:14px;color:var(--dim);line-height:1.3;font-weight:400;margin-top:2px}#cpus svg{width:52px;height:40px;fill:#6d6785}#cpus button[aria-pressed=true]{background:linear-gradient(150deg,#33265e,#201839);border-color:var(--accent);box-shadow:0 0 0 1px var(--accent),0 10px 40px -12px #7c5cff80}
 #cpus [aria-pressed=true] rect:nth-child(5n+1){fill:var(--F)}#cpus [aria-pressed=true] rect:nth-child(5n+2){fill:var(--D)}#cpus [aria-pressed=true] rect:nth-child(5n+3){fill:var(--X)}#cpus [aria-pressed=true] rect:nth-child(5n+4){fill:var(--M)}#cpus [aria-pressed=true] rect:nth-child(5n+5){fill:var(--W)}
@@ -50,7 +51,7 @@ main{display:grid;gap:16px;padding-top:0;grid-template-columns:minmax(0,350px) m
 #grid button.sel{outline:2px solid var(--ink);outline-offset:2px}#grid button.x{background:none;color:#857f9b;border:1px dashed #6d6785;font-size:12px;font-weight:400;box-shadow:none}
 #grid button.whole{font-size:13px;border:0;color:#110d1c;opacity:.4;background:linear-gradient(90deg,var(--F) 0 20%,var(--D) 20% 40%,var(--X) 40% 60%,var(--M) 60% 80%,var(--W) 80%)}#grid button.whole.on{opacity:1;box-shadow:0 0 26px -4px var(--accent)}
 #grid button.wrong{outline:2px dashed var(--X);outline-offset:2px}
-#grid .now{background:linear-gradient(#a78bfa26,#a78bfa0a);height:auto;border-radius:10px}#grid svg{position:absolute;inset:0;width:100%;height:100%;pointer-events:none;filter:drop-shadow(0 0 5px var(--accent))}#grid .wire{fill:none;stroke:#d6c8ff;stroke-width:2.5;stroke-dasharray:1;animation:flow .45s ease-out}#grid .head{fill:#d6c8ff;animation:arrive .45s}@keyframes arrive{0%,80%{opacity:0}to{opacity:1}}@keyframes flow{from{stroke-dashoffset:1}to{stroke-dashoffset:0}}
+#grid .now{background:linear-gradient(#a78bfa26,#a78bfa0a);height:auto;border-radius:10px}#grid svg{position:absolute;inset:0;width:100%;height:100%;pointer-events:none;filter:drop-shadow(0 0 5px var(--accent))}#grid .wire{fill:none;stroke:#d6c8ff;stroke-width:2.5;stroke-dasharray:1;animation:flow .45s ease-out}#grid .head{fill:#d6c8ff;animation:arrive .45s}#grid .still *{animation:none}@keyframes arrive{0%,80%{opacity:0}to{opacity:1}}@keyframes flow{from{stroke-dashoffset:1}to{stroke-dashoffset:0}}
 .ctl{display:flex;gap:10px;align-items:center;margin:14px 0}#step{background:linear-gradient(#8a6cf5,var(--deep));border-color:#9a80fa;color:#fff;font-weight:700;padding:0 30px}#step:hover{filter:brightness(1.12)}#play{width:78px}.ctl input{flex:1;height:28px;margin:0;accent-color:var(--accent)}#now{white-space:nowrap;font-weight:600;font-variant-numeric:tabular-nums}
 #stats{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px;margin:0}#stats div{border:1px solid var(--line);border-radius:12px;padding:9px 14px;background:#100e18}#stats dt{font-size:14px;color:var(--dim)}#stats dd{margin:0;font:600 21px/1.3 var(--mono);white-space:nowrap}#stats small{font-size:14px;color:var(--dim);font-weight:400}#stats .bad dd{color:var(--X)}
 #notes{min-height:62px;margin-top:20px}#notes p{font-size:clamp(18px,1.8vw,22px);line-height:1.35;font-weight:600;max-width:40em}#notes p+p{margin-top:6px}#notes .quiet{color:var(--dim);font-weight:400}
@@ -96,7 +97,7 @@ main{display:grid;gap:16px;padding-top:0;grid-template-columns:minmax(0,350px) m
 <main>
 <div id="choose">
 <section id="examples" class="card" aria-label="Examples"><select id="example" aria-label="Example program"></select>
-<p>Exam <button data-ex="nops">Count NOPs</button><button data-ex="times">Running time</button></p></section>
+<p id="exam" hidden>Exam <button data-ex="nops">Count NOPs</button><button data-ex="times">Running time</button></p></section>
 <div id="cpus" role="group" aria-label="CPU">
 <button id="single"><svg viewBox="0 0 52 40" aria-hidden="true"><rect x="0.0" y="6" width="4.8" height="10"/><rect x="4.8" y="6" width="4.8" height="10"/><rect x="9.6" y="6" width="4.8" height="10"/><rect x="14.4" y="6" width="4.8" height="10"/><rect x="19.2" y="6" width="4.8" height="10"/><rect x="28.0" y="24" width="4.8" height="10"/><rect x="32.8" y="24" width="4.8" height="10"/><rect x="37.6" y="24" width="4.8" height="10"/><rect x="42.4" y="24" width="4.8" height="10"/><rect x="47.2" y="24" width="4.8" height="10"/></svg><span><b>Single-cycle</b><small>One instruction, one long cycle</small></span></button>
 <button id="multi"><svg viewBox="0 0 52 40" aria-hidden="true"><rect x="0.0" y="5" width="4.8" height="8" rx="2"/><rect x="5.8" y="5" width="4.8" height="8" rx="2"/><rect x="11.6" y="5" width="4.8" height="8" rx="2"/><rect x="17.4" y="5" width="4.8" height="8" rx="2"/><rect x="23.2" y="5" width="4.8" height="8" rx="2"/><rect x="29.0" y="25" width="4.8" height="8" rx="2"/><rect x="34.8" y="25" width="4.8" height="8" rx="2"/><rect x="40.6" y="25" width="4.8" height="8" rx="2"/><rect x="46.4" y="25" width="4.8" height="8" rx="2"/></svg><span><b>Multi-cycle</b><small>One instruction, 3 to 5 short cycles</small></span></button>
@@ -151,7 +152,7 @@ main{display:grid;gap:16px;padding-top:0;grid-template-columns:minmax(0,350px) m
 // While a new version rolls out, the server can still send an old script with the new page, and browsers
 // would keep it. So check each script's fingerprint before running it, and ask again if it is an old one.
 {
-const SCRIPTS = { 'rv.js': 'd441783195', 'app.js': '5ddf26db46' }; // filled in by "npm run stamp"
+const SCRIPTS = { 'rv.js': 'd441783195', 'app.js': '3890aa4fea' }; // filled in by "npm run stamp"
 const add = set => document.body.append(Object.assign(document.createElement('script'), { async: false }, set));
 const print = async text => [...new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(text)))].map(b => b.toString(16).padStart(2, '0')).join('').slice(0, 10);
 async function get([name, want]) {
