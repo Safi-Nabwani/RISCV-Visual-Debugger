@@ -7,7 +7,7 @@ const { join } = require('node:path');
 
 const file = name => join(__dirname, name);
 const text = name => readFileSync(file(name), 'utf8').replace(/\r\n/g, '\n');
-const stamped = () => text('index.html').replace(/'((?:rv|app)\.js)': '[0-9a-f]*'/g,
+const stamped = () => text('index.html').replace(/'((?:rv|datapath|app)\.js)': '[0-9a-f]*'/g,
   (_, name) => `'${name}': '${createHash('sha256').update(text(name)).digest('hex').slice(0, 10)}'`);
 
 module.exports = { stamped, current: () => text('index.html') };
