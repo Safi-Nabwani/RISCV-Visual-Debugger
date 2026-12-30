@@ -7,7 +7,7 @@
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%23221a3d'/%3E%3Crect x='6' y='7' width='11' height='5' rx='2' fill='%235b9dff'/%3E%3Crect x='11' y='14' width='11' height='5' rx='2' fill='%23ff7566'/%3E%3Crect x='16' y='21' width='11' height='5' rx='2' fill='%233fd0b0'/%3E%3C/svg%3E">
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;600&family=Schibsted+Grotesk:wght@400;600;700;800&display=swap">
 <style>
-:root{color-scheme:dark;--bg:#0c0a13;--card:#14121d;--up:#1d1a2a;--line:#2f2a42;--ink:#f3f1fa;--dim:#aaa4bf;--accent:#a78bfa;--deep:#6b4ee6;--tint:#2a2148;--warn:#f2b04a;
+:root{color-scheme:dark;--arrow:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 12' fill='none' stroke='%23aaa4bf' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M2.500 4.500L6 8l3.500-3.500'/%3E%3C/svg%3E");--bg:#0c0a13;--card:#14121d;--up:#1d1a2a;--line:#2f2a42;--ink:#f3f1fa;--dim:#aaa4bf;--accent:#a78bfa;--deep:#6b4ee6;--tint:#2a2148;--warn:#f2b04a;
 --F:#5b9dff;--D:#f2b04a;--X:#ff7566;--M:#ea82e5;--W:#3fd0b0;--mono:'JetBrains Mono',ui-monospace,Consolas,monospace}
 *{box-sizing:border-box;min-width:0}[hidden]{display:none!important}
 body{margin:0;color:var(--ink);font:16px/1.5 'Schibsted Grotesk',system-ui,sans-serif;overflow-x:clip;min-height:100vh;
@@ -77,6 +77,13 @@ main{display:grid;gap:16px;padding-top:0;grid-template-columns:minmax(0,350px) m
 #given{display:flex;flex-wrap:wrap;gap:10px;margin-bottom:26px}#given label{display:grid;gap:3px;font-size:14px;color:var(--dim)}#given input,#given select{height:44px;border:1px solid var(--line);border-radius:10px;background:var(--up);color:var(--ink);padding:0 10px;font:16px var(--mono)}#given input{width:104px}#given select{font-family:inherit}#given [aria-invalid=true]{border-color:var(--X)}
 #time ul{list-style:none;padding:0;margin:0}#time li{padding:8px 0;border-top:1px solid var(--line)}.eq{display:block;font:15px/1.7 var(--mono);margin-top:2px}.eq span{white-space:nowrap}.eq b{font-weight:600;background:var(--tint);color:#dcd2ff;border-radius:6px;padding:1px 7px;white-space:nowrap}
 #time table{width:100%;border-collapse:collapse;font:15px var(--mono)}#time th{text-align:left;font:600 15px 'Schibsted Grotesk',sans-serif}#time tbody th{white-space:nowrap}#time thead th{color:var(--dim);font-weight:400;font-size:14px}#time td,#time th{padding:8px 10px 8px 0;border-bottom:1px solid var(--line);vertical-align:top}#time td:nth-child(4){width:34%}#time td{white-space:nowrap}#time i{display:block;height:7px;border-radius:4px;background:#55506b;margin-top:5px}#time .me i{background:linear-gradient(90deg,var(--deep),var(--accent))}#time .me th{color:#cbbcff}#sum{margin-top:12px}
+input[type=number]{appearance:textfield;-moz-appearance:textfield}input[type=number]::-webkit-inner-spin-button,input[type=number]::-webkit-outer-spin-button{appearance:none;margin:0}
+.num{position:relative;display:block}.num button{position:absolute;right:5px;width:24px;height:17px;padding:0;border:0;border-radius:5px;background:var(--arrow) center/12px no-repeat}.num button:hover{background-color:#3a2c6b}.num [data-up]{top:5px;transform:rotate(180deg)}.num [data-down]{bottom:5px}
+select,#given select,#setup select{appearance:none;background:var(--up) var(--arrow) right 13px center/13px no-repeat;padding-right:36px;text-overflow:ellipsis}
+/* Where the browser allows it, the open menu matches the page too */
+@supports (appearance:base-select){select,#given select,#setup select,::picker(select){appearance:base-select}select{display:inline-flex;align-items:center;white-space:nowrap;overflow:hidden}select::picker-icon{display:none}
+::picker(select){background:var(--up);border:1px solid #4a3c80;border-radius:12px;padding:6px;margin-top:6px;box-shadow:0 20px 60px #000c;scrollbar-width:thin;scrollbar-color:#4a3c80 transparent}
+option{padding:8px 12px;border-radius:8px;min-height:0;gap:8px}option:hover,option:focus-visible{background:#3a2c6b;outline:0}option:checked{background:var(--deep);color:#fff}option::checkmark{display:none}optgroup{color:var(--dim);font-size:14px;font-weight:400;padding-top:6px}optgroup option{color:var(--ink);font-size:16px}}
 #guide{position:fixed;inset:0;z-index:20}#spot{position:absolute;border-radius:18px;box-shadow:0 0 0 2px var(--accent),0 0 0 200vmax #07050cb8;transition:all .25s}
 #gcard{position:absolute;width:min(370px,calc(100vw - 24px));background:var(--up);border:1px solid #4a3c80;border-radius:16px;padding:18px 20px 14px;box-shadow:0 20px 60px #000c;transition:top .25s,left .25s}#gcard h2{font-size:20px;margin-bottom:6px}#gcard>div{display:flex;gap:8px;align-items:center;margin-top:16px}#gcount{margin-right:auto;color:var(--dim)}#gnext{background:var(--deep);border-color:#9a80fa;color:#fff;font-weight:600}
 #late{position:fixed;inset:auto 0 0;padding:14px;text-align:center;background:var(--tint)}
@@ -153,7 +160,7 @@ main{display:grid;gap:16px;padding-top:0;grid-template-columns:minmax(0,350px) m
 <details id="time" class="band"><summary>How long does the program take?</summary>
 <p id="partial"><b>The program did not finish,</b> so these numbers only cover the part that ran.</p>
 <h3>Given in the question</h3>
-<div id="given"><label>Memory<input id="g-mem" type="number" min="0" step="any" inputmode="decimal"></label><label>Register read<input id="g-read" type="number" min="0" step="any" inputmode="decimal"></label><label>ALU<input id="g-alu" type="number" min="0" step="any" inputmode="decimal"></label><label>Register write<input id="g-write" type="number" min="0" step="any" inputmode="decimal"></label><label>Unit<select id="g-unit"><option>ps</option><option>ns</option></select></label></div>
+<div id="given"><label>Memory<span class="num"><input id="g-mem" type="number" min="0" step="any" inputmode="decimal"><button data-up="mem" tabindex="-1" aria-hidden="true"></button><button data-down="mem" tabindex="-1" aria-hidden="true"></button></span></label><label>Register read<span class="num"><input id="g-read" type="number" min="0" step="any" inputmode="decimal"><button data-up="read" tabindex="-1" aria-hidden="true"></button><button data-down="read" tabindex="-1" aria-hidden="true"></button></span></label><label>ALU<span class="num"><input id="g-alu" type="number" min="0" step="any" inputmode="decimal"><button data-up="alu" tabindex="-1" aria-hidden="true"></button><button data-down="alu" tabindex="-1" aria-hidden="true"></button></span></label><label>Register write<span class="num"><input id="g-write" type="number" min="0" step="any" inputmode="decimal"><button data-up="write" tabindex="-1" aria-hidden="true"></button><button data-down="write" tabindex="-1" aria-hidden="true"></button></span></label><label>Unit<select id="g-unit"><option>ps</option><option>ns</option></select></label></div>
 <p id="unfixed" class="warn"></p>
 <p class="dim rules"><span id="rules"></span> <button id="change" class="link">Change</button></p>
 <div class="cols"><div><h3>1. Length of one cycle</h3><ul id="clocks"></ul></div><div><h3>2. Number of cycles</h3><ul id="counts"></ul></div>
@@ -167,7 +174,7 @@ main{display:grid;gap:16px;padding-top:0;grid-template-columns:minmax(0,350px) m
 // While a new version rolls out, the server can still send an old script with the new page, and browsers
 // would keep it. So check each script's fingerprint before running it, and ask again if it is an old one.
 {
-const SCRIPTS = { 'rv.js': '683ae5d013', 'datapath.js': '320ee1685e', 'app.js': 'aa7eef41fe' }; // filled in by "npm run stamp"
+const SCRIPTS = { 'rv.js': '683ae5d013', 'datapath.js': '320ee1685e', 'app.js': 'ab869570be' }; // filled in by "npm run stamp"
 const add = set => document.body.append(Object.assign(document.createElement('script'), { async: false }, set));
 const print = async text => [...new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(text)))].map(b => b.toString(16).padStart(2, '0')).join('').slice(0, 10);
 async function get([name, want]) {

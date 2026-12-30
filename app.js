@@ -596,9 +596,15 @@ const cpu = name => () => { if (s.cpu === name) return; stop(); s.cpu = name; s.
 $('single').onclick = cpu('single');
 $('multi').onclick = cpu('multi');
 for (const k of ['mem', 'read', 'alu', 'write']) $('g-' + k).oninput = e => {
-  const v = Number(e.target.value), good = e.target.value !== '' && v > 0;
+  const v = Number(e.target.value), good = e.target.value !== '' && v >= 0 && ['mem', 'read', 'alu', 'write'].some(o => (o === k ? v : s.given[o]) > 0);
   e.target.setAttribute('aria-invalid', !good);
   if (good) { s.given[k] = v; drawTimes(); if (prog) drawStats(); store(); }
+};
+for (const b of document.querySelectorAll('.num button')) b.onclick = e => {
+  e.preventDefault();
+  const k = b.dataset.up || b.dataset.down, box = $('g-' + k), by = (s.given.unit === 'ps' ? 50 : 1) * (b.dataset.up ? 1 : -1);
+  box.value = Math.max(0, tidy(Number(box.value) + by));
+  box.oninput({ target: box });
 };
 $('g-unit').onchange = e => { s.given.unit = e.target.value; drawTimes(); if (prog) drawStats(); store(); };
 for (const box of $('setup').querySelectorAll('[data-p]')) box.onchange = () => setPipe({ [box.dataset.p]: box.type === 'checkbox' ? box.checked : box.value });
