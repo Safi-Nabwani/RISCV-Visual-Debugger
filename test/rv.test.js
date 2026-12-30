@@ -366,3 +366,34 @@ test('a broken CPU computes the wrong values that it would in hardware', () => {
   assert.equal(r.cycles[1].should.write.value, 2);
   assert.match(broken('here: j here2\nnop\nhere2: j here', 'nosign').error, /next PC/);
 });
+const failsMulti = fault => Object.entries(survivors(fault, 'multi')).filter(([, k]) => !k.ok).map(([kind]) => kind);
+
+test('a healthy multi-cycle CPU does the same as the single-cycle one for every instruction', () => {
+  assert.deepEqual(failsMulti(''), []);
+});
+
+test('multi-cycle: each wire breaks only the instructions that use it', () => {
+  assert.deepEqual(failsMulti('cut:b_mem'), ['Stores']);
+  assert.deepEqual(failsMulti('cut:aluout_pc'), ['Branches']);
+  assert.deepEqual(failsMulti('cut:mdr_wb'), ['Loads']);
+  assert.deepEqual(failsMulti('cut:pc_wb'), ['jal', 'jalr']);
+  assert.deepEqual(failsMulti('cut:aluout_mem'), ['Loads', 'Stores']);
+});
+
+test('multi-cycle: every instruction needs IR, and only four kinds need PCC', () => {
+  assert.equal(failsMulti('noir').length, Object.keys(survivors('noir', 'multi')).length);
+  assert.deepEqual(failsMulti('nopcc'), ['Branches', 'jal', 'j', 'auipc']);
+});
+
+test('multi-cycle: swapped source registers can end a loop early', () => {
+  const prog = assemble('li s0, 1\nli s1, 4\nli s2, 10\nadd s3, gp, x0\nadd t0, s0, s1\nsub t1, s2, t0\nxor t2, t1, t0\nloop: bge x0, s1, done\nand t3, s1, t2\nsw t3, 0(s3)\nsub s1, s1, s0\nj loop\ndone:');
+  assert.equal(runMulti(prog).cycles.length - 16, 87);
+  assert.equal(runMulti(prog, { fault: 'swaprs' }).cycles.length - 16, 15);
+});
+
+test('multi-cycle: a CPU that never writes IR stops with a clear reason', () => {
+  const r = runMulti(assemble('li t0, 1'), { fault: 'sig:IRwrite:0' });
+  assert.match(r.error, /no instruction in IR/);
+  assert.ok(r.cycles.length);
+});
+

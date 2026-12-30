@@ -418,8 +418,15 @@ function runSingle(prog, { fault = '' } = {}) {
 
 // Which instructions still work with this fault? Each one runs many times with random values,
 // on the broken CPU and on a healthy one, and both must leave the same result.
+// The same question for the multi-cycle CPU: run one instruction and report it like datapath() does
+function oneMulti(fetch, regs, mem, pc, fault, good) {
+  const now = regs.slice(), t = { PC: pc, PCC: 0, IR: fetch(0), A: 0, B: 0, ALUOut: 0, MDR: 0 };
+  const end = microRun(fetch, now, mem, t, fault, () => {}, () => null);
+  const reg = now.findIndex((v, r) => v !== (good.write && good.write.reg === r ? good.write.value : regs[r]));
+  return { error: end.error, write: reg < 0 ? good.write : now[reg] !== regs[reg] ? { reg, value: now[reg] } : null, store: end.stores.at(-1) || null, next: t.PC };
+}
 const KINDS = { 'R-type': i => i[0] === 'R', 'I-type': i => 'IH'.includes(i[0]), Loads: (i, op) => i[0] === 'L' && op !== 'jalr', Stores: i => i[0] === 'S', Branches: i => i[0] === 'B', jal: (i, op) => op === 'jal', j: (i, op) => op === 'jal', jalr: (i, op) => op === 'jalr', lui: (i, op) => op === 'lui', auipc: (i, op) => op === 'auipc' };
-function survivors(fault) {
+function survivors(fault, cpu = 'single') {
   let seed = 11;
   const rnd = n => (seed = Math.imul(seed, 1103515245) + 12345 >>> 0, (seed >>> 8) % n);
   const pick = list => list[rnd(list.length)], kinds = {};
@@ -439,7 +446,8 @@ function survivors(fault) {
         const pc = 400 + 4 * rnd(200), r = n => ABI[n];
         i.shown = fmt === 'R' ? `${op} ${r(i.rd)}, ${r(i.rs1)}, ${r(i.rs2)}` : fmt === 'S' ? `${op} ${r(i.rs2)}, ${i.imm}(${r(i.rs1)})` : fmt === 'L' ? `${op} ${r(i.rd)}, ${i.imm}(${r(i.rs1)})`
           : fmt === 'B' ? `${op} ${r(i.rs1)}, ${r(i.rs2)}, ${i.imm}` : 'JU'.includes(fmt) ? `${op} ${r(i.rd)}, ${i.imm}` : `${op} ${r(i.rd)}, ${r(i.rs1)}, ${i.imm}`;
-        const good = datapath(i, regs, mem, pc), bad = datapath(fault === 'cut:pc_imem' ? { ...i, op: 'addi', fmt: 'I', rd: 0, rs1: 0, imm: 0 } : i, regs, mem, pc, fault);
+        const other = { op: 'addi', fmt: 'I', rd: 0, rs1: 0, rs2: 0, imm: 0, shown: 'nop' }, good = datapath(i, regs, mem, pc);
+        const bad = cpu === 'multi' ? oneMulti(at => at === pc ? i : other, regs, mem, pc, fault, good) : datapath(fault === 'cut:pc_imem' ? other : i, regs, mem, pc, fault);
         if (effects(good, regs) === effects(bad, regs)) continue;
         fails++;
         const weight = Math.abs(regs[i.rs1]) + Math.abs(regs[i.rs2]) + Math.abs(i.imm); // small numbers explain best
@@ -507,39 +515,134 @@ function stateSignals(state, i) {
     default: return {};
   }
 }
-const branchOffset = w => (w >> 31 << 12) | (w >>> 7 & 1) << 11 | (w >>> 25 & 63) << 5 | (w >>> 8 & 15) << 1;
+// The multi-cycle datapath can be broken too, with its own wires and signals
+const M_WIRES = {
+  pc_imem: 'PC to IMEM', pc_pcc: 'PC to PCC', pc_a: 'PC to the ALU', pc_wb: 'PC to the registers', pcc_a: 'PCC to the ALU',
+  ir_d: 'IR[11:7] to AddrD', ir_a: 'IR[19:15] to AddrA', ir_b: 'IR[24:20] to AddrB', ir_imm: 'IR[31:7] to ImmGen',
+  a_a: 'A to the ALU', b_b: 'B to the ALU', b_mem: 'B to DMEM', imm_b: 'constant to the ALU',
+  alu_out: 'ALU result to ALUOut', alu_pc: 'ALU result to the PC', aluout_pc: 'ALUOut to the PC', aluout_wb: 'ALUOut to the registers', aluout_mem: 'ALUOut to DMEM',
+  mem_mdr: 'DMEM to MDR', mdr_wb: 'MDR to the registers', wb_d: 'WB mux to DataD',
+};
+const M_STUCK = { PCSource: ['ALUOut', 'ALU'], PCwrite: ['0', '1'], PCwrCond: ['0'], PCCen: ['0', '1'], IRwrite: ['0'], WBSel: ['ALUOut', 'MDR', 'PC'], RegWEn: ['0', '1'], ImmSel: ['I', 'S', 'B', 'U', 'J'], ASel: ['Reg', 'PC', 'PCC'], BSel: ['Reg', '4', 'Imm'], ALUSel: ['add'], MemRW: ['Read', 'Write'], MDRwrite: ['0'] };
+const M_FAULTS = {
+  noir: 'IR is missing, so its input goes straight to its output',
+  nopcc: 'PCC is missing, so its input goes straight to its output',
+  swaprs: 'IR[19:15] and IR[24:20] are swapped',
+  inst0: 'IR[11:7] is always 0',
+  nosign: FAULTS.nosign,
+  alu0: FAULTS.alu0,
+};
+const BREAK = { single: { wires: WIRES, stuck: STUCK, faults: FAULTS }, multi: { wires: M_WIRES, stuck: M_STUCK, faults: M_FAULTS } };
 
-function runMulti(prog) {
+// What a control unit really sends in each state, including the signals that don't matter there
+function allSignals(state, i, stuck, at) {
+  const c = { PCSource: 'ALU', PCwrite: 0, PCwrCond: 0, PCCen: 0, IRwrite: 0, WBSel: 'ALUOut', RegWEn: 0, ImmSel: 'I', ASel: 'Reg', BSel: 'Reg', ALUSel: 'add', MemRW: 'Read', MDRwrite: 0, ...stateSignals(state, i) };
+  if (c.ASel === '*') c.ASel = 'Reg';
+  for (const k in c) c[k] = String(c[k]);
+  if (stuck in c) c[stuck] = at;
+  return c;
+}
+
+// One instruction, from fetch until the controller returns to state 0. `t` holds PC and the temporary
+// registers, `each` is called with every cycle, and `store` does the memory writes.
+function microRun(fetch, regs, mem, t, fault, each, store) {
+  const wire = (name, v) => fault === 'cut:' + name ? 0 : v;
+  const [, stuck, at] = fault.startsWith('sig:') ? fault.split(':') : [];
+  let state = 0, x = null, error = null;
+  const stores = [];
+  for (let n = 0; n < 8; n++) {
+    const fetched = state === 0 || fault === 'noir' ? fetch(wire('pc_imem', t.PC)) : null, before = { ...t };
+    if (fault === 'noir') t.IR = fetched;
+    const i = (state === 0 && fetched) || t.IR;
+    if (!i) { error = 'There is no instruction in IR'; break; }
+    const c = allSignals(state, i, stuck, at), alive = [0, 1, 2, 6, 8, 9].includes(state);
+    let word = i.fmt === 'E' ? 0x73 : encode(i);
+    if (fault === 'inst0') word &= ~(31 << 7);
+    if (fault === 'swaprs') word = word & ~(1023 << 15) | (word >>> 20 & 31) << 15 | (word >>> 15 & 31) << 20;
+    let imm = immGen(c.ImmSel, wire('ir_imm', word), fault !== 'nosign');
+    if (i.fmt === 'H' && c.ImmSel === 'I') imm &= 31;
+    const PCC = fault === 'nopcc' ? t.PC : t.PCC;
+    const one = c.ASel === 'PC' ? wire('pc_a', t.PC) : c.ASel === 'PCC' ? wire('pcc_a', PCC) : wire('a_a', t.A);
+    const two = c.BSel === 'Imm' ? wire('imm_b', imm) : c.BSel === '4' ? 4 : wire('b_b', t.B);
+    const own = state === 6 || (state === 2 && ('IH'.includes(i.fmt) || i.op === 'lui'));
+    let out = state === 8 ? one - two | 0 : alu(own && c.ALUSel !== 'add' ? i.op : 'add', one, two);
+    if (fault === 'alu0') out &= ~1;
+    const yes = state === 8 && taken(i.op, one, two);
+    const now = { state, inst: i, signals: stateSignals(state, i), real: c, nets: { imm, one, two, out: alive ? out : null, yes, PCC }, before, reg: null, mem: null, out: null, wrotePC: false };
+    const PC = t.PC, where = wire('aluout_mem', t.ALUOut);
+    try {
+      if (state === 11) { x = execute(i, t.A, t.B, mem); now.out = x.out; }
+      if (c.MemRW === 'Write') {
+        const as = isStore(i) ? i : { op: 'sw', shown: i.shown };
+        mem.check(as, isStore(i) ? where : where & ~3);
+        const put = { inst: as, at: isStore(i) ? where : where & ~3, value: wire('b_mem', t.B) };
+        stores.push(put);
+        now.mem = store(put);
+      }
+      if (c.MDRwrite === '1') t.MDR = wire('mem_mdr', isLoad(i) ? mem.load(i, where) : 0);
+    } catch (e) { error = e.message; }
+    if (state === 0 && c.IRwrite === '1') t.IR = i;
+    if (state === 1) [t.A, t.B] = i.fmt === 'E' ? [regs[i.rs1], regs[i.rs2]] : [regs[wire('ir_a', word >>> 15 & 31)], regs[wire('ir_b', word >>> 20 & 31)]];
+    if (c.PCCen === '1') t.PCC = wire('pc_pcc', PC);
+    if (c.RegWEn === '1') {
+      const v = wire('wb_d', c.WBSel === 'MDR' ? wire('mdr_wb', t.MDR) : c.WBSel === 'PC' ? wire('pc_wb', PC) : wire('aluout_wb', t.ALUOut)), rd = wire('ir_d', word >>> 7 & 31);
+      now.nets.wb = v;
+      if (rd) { regs[rd] = v; now.reg = { reg: rd, value: v }; }
+    }
+    if (c.PCwrite === '1' || (c.PCwrCond === '1' && yes)) {
+      t.PC = c.PCSource === 'ALU' ? wire('alu_pc', out) & (i.op === 'jalr' ? ~1 : -1) : wire('aluout_pc', t.ALUOut);
+      now.wrotePC = true;
+    }
+    if ([1, 2, 6].includes(state)) t.ALUOut = wire('alu_out', out);
+    now.temps = { ...t, PCC: fault === 'nopcc' ? t.PC : t.PCC };
+    each(now, i, x);
+    if (error || (x && x.stop)) break;
+    const way = path(i);
+    state = way[way.indexOf(state) + 1] ?? 0;
+    if (state === 0) break;
+  }
+  return { error, stores, stop: !!(x && x.stop) };
+}
+
+function runMulti(prog, { fault = '' } = {}) {
   const regs = freshRegs(), mem = new Memory(prog.data), rows = [], cycles = [];
   const t = { PC: 0, PCC: 0, IR: null, A: 0, B: 0, ALUOut: 0, MDR: 0 }; // kept between the cycles of one instruction
-  let error = null, stop = false;
-  try {
-    while (t.PC < prog.end && !stop) {
-      if (rows.length >= LIMIT) throw Error(ENDLESS);
-      const i = prog.insts[t.PC / 4], row = { id: rows.length, inst: i, cells: {}, killedAt: null, x: null };
-      rows.push(row);
-      for (const state of path(i)) {
-        const stage = STATES[state][0], now = { slots: { F: null, D: null, X: null, M: null, W: null }, notes: [], state, signals: stateSignals(state, i), reg: null, mem: null, out: null };
-        now.slots[stage] = row.id;
-        cycles.push(now);
-        row.cells[cycles.length] = stage;
-        const write = v => { if (i.writes) { regs[i.rd] = v; now.reg = { reg: i.rd, value: v }; } };
-        switch (state) {
-          case 0: t.IR = i; t.PCC = t.PC; t.PC += 4; break;
-          case 1: t.A = regs[i.rs1]; t.B = regs[i.rs2]; t.ALUOut = t.PCC + branchOffset(i.word) | 0; break;
-          case 2: case 6: row.x = execute(i, t.A, t.B, mem); t.ALUOut = row.x.alu; break;
-          case 3: t.MDR = row.x.wb = mem.load(i, t.ALUOut); break;
-          case 4: write(t.MDR); break;
-          case 5: now.mem = mem.store(i, t.ALUOut, t.B); break;
-          case 7: case 10: write(t.ALUOut); break;
-          case 8: row.x = execute(i, t.A, t.B, mem); if (row.x.taken) { checkTarget(prog, i, t.ALUOut); t.PC = t.ALUOut; } break;
-          case 9: row.x = execute(i, t.A, t.B, mem); write(t.PC); checkTarget(prog, i, row.x.target); t.PC = row.x.target; break;
-          default: row.x = execute(i, t.A, t.B, mem); now.out = row.x.out; stop = row.x.stop;
-        }
-        now.temps = { ...t, IR: t.IR.shown };
-      }
+  const show = v => ({ ...v, IR: v.IR ? v.IR.shown : '' });
+  let error = null;
+  while (t.PC < prog.end) {
+    if (rows.length >= LIMIT) { error = ENDLESS; break; }
+    const pc = t.PC, inst = prog.insts[pc / 4], row = { id: rows.length, inst, cells: {}, killedAt: null, x: null };
+    const old = fault ? regs.slice() : regs, good = fault && inst.fmt !== 'E' ? datapath(inst, old, mem, pc) : null;
+    rows.push(row);
+    const end = microRun(at => prog.insts[at / 4], regs, mem, t, fault, (now, i) => {
+      const { state, nets: n } = now, stage = STATES[state][0];
+      now.slots = { F: null, D: null, X: null, M: null, W: null, [stage]: row.id };
+      now.notes = [];
+      now.before = show(now.before);
+      now.temps = show(now.temps);
+      if ([2, 6, 8, 9].includes(state)) row.x = { a: +now.before.A, b: +now.before.B, alu: n.out, wb: null, target: now.wrotePC ? t.PC : null, taken: state === 8 ? n.yes : null, out: null, stop: false };
+      if (state === 11) row.x = { a: +now.before.A, b: +now.before.B, out: now.out, stop: [10, 17].includes(+now.before.A) };
+      if (state === 3) row.x.wb = t.MDR;
+      if (now.reg && row.x) row.x.wb = now.reg.value;
+      cycles.push(now);
+      row.cells[cycles.length] = stage;
+    }, put => mem.store(put.inst, put.at, put.value));
+    if (good) {
+      // Compare what the whole instruction left behind with a healthy CPU
+      const reg = regs.findIndex((v, r) => v !== (good.write && good.write.reg === r ? good.write.value : old[r]));
+      const did = { error: end.error, write: reg >= 0 && regs[reg] !== old[reg] ? { reg, value: regs[reg] } : reg >= 0 ? null : good.write, store: end.stores.at(-1) || null, next: t.PC };
+      const last = cycles.at(-1);
+      if (reg >= 0 || effects({ ...did, write: null }, old) !== effects({ ...good, write: null }, old)) Object.assign(last, { should: good, did });
+      last.inst = inst;
+      last.ends = true;
     }
-  } catch (e) { error = e.message; }
+    if (end.error) { error = end.error; break; }
+    if (end.stop) break;
+    if (t.PC % 4 || t.PC < 0 || t.PC > prog.end) {
+      if (!fault) { try { checkTarget(prog, inst, t.PC); } catch (e) { error = e.message; } } else error = `The next PC is ${hex(t.PC)}, where there is no instruction`;
+      break;
+    }
+  }
   return { cycles, rows, regs, mem, error, stats: { cycles: cycles.length, instructions: rows.length } };
 }
 
@@ -797,7 +900,7 @@ function withNops(src, prog, { places }) {
   return lines.join('\n');
 }
 
-const RV = { ABI, DATA, STACK, hex, assemble, encode, runSingle, runMulti, runPipeline, pipeline, COST, nops, withNops, WIRES, STUCK, FAULTS, survivors, STATES, path, AsmError };
+const RV = { ABI, DATA, STACK, hex, assemble, encode, runSingle, runMulti, runPipeline, pipeline, COST, nops, withNops, WIRES, STUCK, FAULTS, BREAK, survivors, STATES, path, AsmError };
 if (typeof module === 'object' && module.exports) module.exports = RV;
 else root.RV = RV;
 })(typeof self === 'object' ? self : this);

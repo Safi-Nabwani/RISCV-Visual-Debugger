@@ -9,7 +9,7 @@ Write RISC-V assembly and watch the CPU run it one clock cycle at a time, forwar
 ## What it does
 
 - **Three CPUs, one program:** single-cycle, multi-cycle and a five-stage pipeline (F, D, X, M, W).
-- **An animated datapath** for the single-cycle CPU: the wires an instruction uses light up in order, with the real values on them.
+- **Animated datapaths** for the single-cycle and multi-cycle CPUs: the wires in use light up in order, with the real values on them.
 - **A CPU you can break:** cut a wire, jam a control signal or pick a fault, then watch the program go wrong and see which instructions still work.
 - **"Why?" for every hazard:** which instruction waits, for which value, and which forwarding rule applies.
 - **A pipeline you can change:** switch each forwarding path and the hazard unit on or off, and choose where branches are decided and how they are predicted.
@@ -20,6 +20,8 @@ Write RISC-V assembly and watch the CPU run it one clock cycle at a time, forwar
 - **Built-in examples,** from a single load-use stall to a recursive function with a stack.
 
 ![The single-cycle datapath running an add instruction, with its values on the wires](docs/datapath.png)
+
+![The multi-cycle datapath computing an address for a load, with its temporary registers](docs/multi-cycle.png)
 
 ## Run it
 
@@ -48,20 +50,20 @@ RV32I plus `mul`, `mulh`, `mulhu`, `div`, `divu`, `rem` and `remu`, with the usu
 | File | Job |
 |---|---|
 | `rv.js` | Assembler and all three CPU simulators, with no page code |
-| `datapath.js` | Draws the single-cycle datapath |
+| `datapath.js` | Draws the single-cycle and multi-cycle datapaths |
 | `app.js` | Drawing and controls |
 | `stamp.js` | Fingerprints the scripts in `index.html`, so browsers never mix old and new versions |
 | `test/` | Known results, plus random programs |
 
 The pipeline is a real simulation: it moves values through the stages, forwards them and throws away wrong instructions, instead of only calculating where stalls belong. The tests run 2,000 random programs on all three CPUs, with forwarding on and off, and require the same final registers and memory, and the expected number of cycles. Another 1,500 run on pipelines with random parts switched off, once with the CPU waiting and once with only the counted NOPs added. For short programs, the NOP count is also compared with trying every placement.
 
-The broken CPU is not scripted either. Every wire of the single-cycle datapath is computed, so a fault changes whatever depends on it. To find out what still works, each instruction runs with random values on the broken CPU and on a healthy one, and the results are compared.
+The broken CPU is not scripted either. Every wire of both datapaths is computed, so a fault changes whatever depends on it. To find out what still works, each instruction runs with random values on the broken CPU and on a healthy one, and the results are compared.
 
 Run them with `npm test`. After changing a script, run `npm run stamp`.
 
 ## Next
 
-- Animated datapath for the multi-cycle CPU and the pipeline
+- Animated datapath for the pipeline
 - Running time from instruction percentages
 - Exam mode: predict the stalls, then check yourself
 

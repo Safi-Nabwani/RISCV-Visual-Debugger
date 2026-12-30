@@ -1,6 +1,6 @@
 'use strict';
 {
-const { ABI, DATA, assemble, runSingle, runMulti, runPipeline, pipeline, COST, nops, withNops, WIRES, STUCK, FAULTS, survivors, STATES, path, hex } = RV;
+const { ABI, DATA, assemble, runSingle, runMulti, runPipeline, pipeline, COST, nops, withNops, BREAK, survivors, STATES, path, hex } = RV;
 const $ = id => document.getElementById(id);
 const esc = s => String(s).replace(/[&<>"']/g, c => `&#${c.charCodeAt(0)};`);
 const NAMES = { F: 'F fetch', D: 'D decode', X: 'X execute', M: 'M memory', W: 'W write back' };
@@ -119,11 +119,12 @@ const GIVEN = { mem: 200, read: 100, alu: 200, write: 100, unit: 'ps' };
 const COURSE = pipeline(); // the pipeline as the lecture builds it
 const PRESETS = { course: {}, nounit: { wait: 'none' }, nofwd: { forwarding: false }, bare: { forwarding: false, wait: 'none' } };
 
-let s = { src: EXAMPLES[0][2], cpu: 'pipe', pl: { ...COURSE }, fault: '', view: 'path', at: 4, hex: false, all: false, more: false, why: false, given: { ...GIVEN } };
+let s = { src: EXAMPLES[0][2], cpu: 'pipe', pl: { ...COURSE }, faults: { single: '', multi: '' }, view: 'path', at: 4, hex: false, all: false, more: false, why: false, given: { ...GIVEN } };
 let ended = false;
 let pick = null; // the stage the reader chose to look inside, until the clock moves
-let prog = null, one = null, sick = null, multi = null, pipe = null, need = null, before = null, timer = null, wait = null;
-const run = () => ({ single: sick || one, multi, pipe })[s.cpu];
+let prog = null, one = null, sick = null, multi = null, sickMulti = null, pipe = null, need = null, before = null, timer = null, wait = null;
+const run = () => ({ single: sick || one, multi: sickMulti || multi, pipe })[s.cpu];
+const fault = () => s.faults[s.cpu] || '';
 const staged = () => s.cpu !== 'single'; // instructions take several cycles
 // Addresses stay in hex even in decimal mode, where they would mean nothing
 const isAddress = v => (v >= DATA && v < DATA + 65536) || (v > RV.STACK - 65536 && v <= RV.STACK);
@@ -134,8 +135,9 @@ function compile() {
   try {
     prog = assemble(s.src);
     one = runSingle(prog);
-    sick = s.fault ? runSingle(prog, { fault: s.fault }) : null;
+    sick = s.faults.single ? runSingle(prog, { fault: s.faults.single }) : null;
     multi = runMulti(prog);
+    sickMulti = s.faults.multi ? runMulti(prog, { fault: s.faults.multi }) : null;
     pipe = runPipeline(prog, s.pl);
     need = nops(prog, s.pl);
     $('err').textContent = prog.insts.length ? '' : 'Write an instruction to start.';
@@ -191,8 +193,9 @@ function doing(stage, i, x, stalled) {
 // On a broken CPU, say what the ALU really got
 function doingBroken(stage, c) {
   const { inst: i, nets: n, signals: g } = c;
-  if (stage === 'X' && n && i.fmt !== 'E') return `The ALU gets ${num(n.one)} and ${num(n.two)}, and gives ${num(n.out)}`;
-  if (stage === 'M') return c.mem ? `Stores ${num(c.mem.value)} at ${hex(c.mem.at)}` : g.WBSel === 'Mem' && n && n.read !== null ? `Loads ${num(n.read)}` : 'Nothing to do';
+  if (stage === 'F' || stage === 'D') return null;
+  if (stage === 'X' && n && n.out !== null && i.fmt !== 'E') return `The ALU gets ${num(n.one)} and ${num(n.two)}, and gives ${num(n.out)}`;
+  if (stage === 'M') return c.mem ? `Stores ${num(c.mem.value)} at ${hex(c.mem.at)}` : c.state === 3 ? `Loads ${num(c.temps.MDR)}` : g.WBSel === 'Mem' && n && n.read !== null ? `Loads ${num(n.read)}` : 'Nothing to do';
   if (stage === 'W') return c.reg ? `${ABI[c.reg.reg]} = ${num(c.reg.value)}` : 'Nothing is written';
   return null;
 }
@@ -212,7 +215,7 @@ function drawLook() {
   const now = chosen();
   $('pick').innerHTML = Object.keys(NAMES).map(k => `<button class="st ${k}" data-k="${k}" aria-label="${NAMES[k]}" aria-pressed="${k === now}"${inStage(k) ? '' : ' disabled'}>${k}</button>`).join('');
   const { inst, x, stalled } = inStage(now);
-  $('said').innerHTML = `<b>${esc(inst.shown)}</b> <span class="dim">in ${NAMES[now].slice(2)}</span><br>${esc((s.cpu === 'single' && sick && doingBroken(now, sick.cycles[s.at - 1])) || doing(now, inst, x, stalled))}`;
+  $('said').innerHTML = `<b>${esc(inst.shown)}</b> <span class="dim">in ${NAMES[now].slice(2)}</span><br>${esc((fault() && doingBroken(now, run().cycles[s.at - 1])) || doing(now, inst, x, stalled))}`;
 }
 
 // One short sentence per event. The full story is under Details.
@@ -229,7 +232,7 @@ function brief(n) {
 }
 // ---- Multi-cycle: the controller's state, in words and as a diagram ----
 function stateStory(c) {
-  const id = Object.values(c.slots).find(v => v !== null), { inst: i, x } = multi.rows[id];
+  const id = Object.values(c.slots).find(v => v !== null), { inst: i, x } = run().rows[id];
   const me = i.shown.split(' ')[0], done = c.state === path(i).at(-1) ? ` Done after ${path(i).length} cycles.` : '', rd = ABI[i.rd], to = i.writes ? rd : 'nowhere, since x0 stays 0';
   switch (c.state) {
     case 0: return `Fetch ${me} and move the PC forward by 4.`;
@@ -249,7 +252,7 @@ function stateStory(c) {
 const AT = { 0: [110, 34], 1: [270, 34], 2: [95, 140], 6: [240, 140], 8: [325, 140], 9: [402, 140], 3: [34, 245], 5: [105, 245], 10: [175, 245], 7: [240, 245], 4: [34, 335] };
 const EDGES = [[0, 1], [1, 2], [1, 6], [1, 8], [1, 9], [2, 3], [2, 5], [2, 10], [6, 7], [3, 4]];
 function drawStates(c) {
-  const id = Object.values(c.slots).find(v => v !== null), way = path(multi.rows[id].inst), lit = (a, b) => way.indexOf(b) === way.indexOf(a) + 1 && way.includes(a);
+  const id = Object.values(c.slots).find(v => v !== null), way = path(run().rows[id].inst), lit = (a, b) => way.indexOf(b) === way.indexOf(a) + 1 && way.includes(a);
   if (c.state === 11) return '<p class="dim">ecall is not part of the lecture\'s state machine. Here it takes 3 cycles.</p>';
   const edges = EDGES.map(([a, b]) => {
     const [x1, y1] = AT[a], [x2, y2] = AT[b], d = Math.hypot(x2 - x1, y2 - y1), r = 23;
@@ -278,9 +281,9 @@ const MEANING = {
 };
 const meaning = (k, v) => v === '*' ? 'does not matter here' : k === 'MemRW' && v === 'Read' && s.cpu === 'multi' ? 'read from memory' : MEANING[k]?.[v] ?? '';
 function drawTemps() {
-  const c = multi.cycles[s.at - 1], now = c.temps, old = multi.cycles[s.at - 2]?.temps || {};
+  const c = run().cycles[s.at - 1], now = c.temps, old = c.before;
   if (!now) return '';
-  const i = multi.rows[Object.values(c.slots).find(v => v !== null)].inst, fresh = c.state === 0;
+  const i = run().rows[Object.values(c.slots).find(v => v !== null)].inst, fresh = c.state === 0;
   const why = {
     PC: 'address of the next instruction to fetch', PCC: 'address of the current instruction', IR: 'the current instruction',
     A: fresh ? 'left over from the last instruction' : i.uses.length && i.fmt !== 'U' ? `value of ${ABI[i.rs1]}` : 'not used by this instruction',
@@ -300,7 +303,10 @@ function drawNotes() {
   const lines = [...new Set(notes.map(brief))].map(t => `<p>${esc(t)}</p>`);
   if (run().error && s.at === total()) lines.push(`<p>Stopped. ${esc(run().error)}</p>`);
   if (s.cpu === 'single' && sick && c) lines.unshift(`<p>${esc(mistake(c) || `${c.inst.shown.split(' ')[0]} still works here.`)}</p>`);
-  if (s.cpu === 'multi') lines.unshift(`<p>${esc(stateStory(c))}</p>`);
+  if (s.cpu === 'multi') {
+    if (fault() && c.ends) lines.unshift(`<p>${esc(mistake(c) || `${c.inst.shown.split(' ')[0]} still works here.`)}</p>`);
+    lines.unshift(`<p${fault() && c.ends ? ' class="quiet"' : ''}>${esc(stateStory(c))}</p>`);
+  }
   $('notes').innerHTML = lines.join('') || `<p class="quiet">${s.cpu === 'pipe' ? 'Everything flows. No waiting in this cycle.' : quietly(c)}</p>`;
   $('why').hidden = !notes.length;
   $('more').hidden = s.cpu === 'pipe';
@@ -318,7 +324,7 @@ const quietly = ({ inst: i, reg, mem, x }) => {
   return i.fmt === 'E' ? `${me} is a system call. It does not use the datapath.` : i.fmt === 'B' ? `${me} compares ${ABI[i.rs1]} and ${ABI[i.rs2]}, and ${x.taken ? `jumps to ${x.target}` : 'carries on'}.`
     : mem ? `${me} stores ${num(mem.value)} in memory.` : `${me} ${reg ? `writes ${num(reg.value)} to ${ABI[reg.reg]}` : 'writes no register'}${x.target === null ? '' : ` and jumps to ${x.target}`}.`;
 };
-const faultName = f => f.startsWith('cut:') ? `Cut wire: ${WIRES[f.slice(4)]}` : f.startsWith('sig:') ? `${f.split(':')[1]} is stuck at ${f.split(':')[2]}` : FAULTS[f];
+const faultName = f => f.startsWith('cut:') ? `Cut wire: ${BREAK[s.cpu].wires[f.slice(4)]}` : f.startsWith('sig:') ? `${f.split(':')[1]} is stuck at ${f.split(':')[2]}` : BREAK[s.cpu].faults[f];
 // How an instruction went wrong, compared with a healthy CPU
 function mistake({ inst, should: good, did }) {
   if (!good) return '';
@@ -337,33 +343,43 @@ function mistake({ inst, should: good, did }) {
 }
 let pictured = {}; // the cycle that the datapath shows, and what is lit in it
 function drawPath() {
-  const here = s.cpu === 'single', path = here && s.view === 'path';
+  const here = s.cpu !== 'pipe', path = here && s.view === 'path';
   $('view').hidden = !here;
   for (const b of $('view').children) b.setAttribute('aria-pressed', b.dataset.v === s.view);
   $('title').textContent = path ? 'Datapath' : 'Timeline';
   $('path').hidden = !path;
-  $('tip').hidden = !path || !!s.fault; // the fault takes its place, so nothing jumps
+  $('tip').hidden = !path || !!fault(); // the fault takes its place, so nothing jumps
   $('grid').hidden = path;
-  $('hurt').hidden = !(here && s.fault);
+  $('hurt').hidden = !(here && fault());
   $('break').hidden = !here;
   $('break').open = s.broken;
   if (!here) return;
-  $('hurt').firstElementChild.innerHTML = `<b>Broken CPU.</b> ${esc(faultName(s.fault || 'nosign'))}.`;
+  $('hurt').firstElementChild.innerHTML = `<b>Broken CPU.</b> ${esc(faultName(fault() || 'nosign'))}.`;
   if (path) {
-    const scene = s.at + '|' + s.src;
-    const { svg, shown } = drawDatapath(run().cycles[s.at - 1], { num, fault: s.fault, was: scene === pictured.scene ? pictured.shown : null });
+    const scene = [s.cpu, s.at, s.src].join('|');
+    const { svg, shown } = drawDatapath(s.cpu, run().cycles[s.at - 1], { num, fault: fault(), was: scene === pictured.scene ? pictured.shown : null });
     $('path').innerHTML = svg;
     pictured = { scene, shown };
   }
   drawBroken();
 }
 let known = null;
+let listed = '';
 function drawBroken() {
-  $('fault').value = s.fault;
-  if (!s.fault) { $('alive').innerHTML = '<p class="dim">Pick a fault first. Every instruction is then tried many times on the broken CPU and on a healthy one.</p>'; $('proof').innerHTML = ''; known = null; return; }
-  if (known === s.fault || !s.broken) return;
-  known = s.fault;
-  const kinds = Object.entries(survivors(s.fault)), bad = kinds.filter(([, k]) => !k.ok), good = kinds.filter(([, k]) => k.ok);
+  const f = fault(), { faults, wires, stuck } = BREAK[s.cpu];
+  if (listed !== s.cpu) {
+    listed = s.cpu;
+    $('fault').innerHTML = '<option value="">None, it works</option>' + [
+      ['Faults like in exams', Object.entries(faults)],
+      ['Cut a wire', Object.entries(wires).map(([k, v]) => ['cut:' + k, v[0].toUpperCase() + v.slice(1)])],
+      ['A control signal is stuck', Object.entries(stuck).flatMap(([k, list]) => list.map(v => [`sig:${k}:${v}`, `${k} = ${v}`]))],
+    ].map(([g, list]) => `<optgroup label="${g}">${list.map(([v, n]) => `<option value="${v}">${esc(n)}</option>`).join('')}</optgroup>`).join('');
+  }
+  $('fault').value = f;
+  if (!f) { $('alive').innerHTML = '<p class="dim">Pick a fault first. Every instruction is then tried many times on the broken CPU and on a healthy one.</p>'; $('proof').innerHTML = ''; known = null; return; }
+  if (known === s.cpu + f || !s.broken) return;
+  known = s.cpu + f;
+  const kinds = Object.entries(survivors(f, s.cpu)), bad = kinds.filter(([, k]) => !k.ok), good = kinds.filter(([, k]) => k.ok);
   const some = k => k.ops.every(o => o.fails) ? '' : ` <span class="dim">only ${k.ops.filter(o => o.fails).map(o => o.op).join(', ')}</span>`;
   $('alive').innerHTML = `<h3>Can go wrong</h3><ul class="bad">${bad.map(([n, k]) => `<li><b>${n}</b>${some(k)}</li>`).join('') || '<li>Nothing</li>'}</ul><h3>Still work</h3><p class="ok">${good.map(([n]) => `<span>${n}</span>`).join('') || 'None of them'}</p>`;
   $('proof').innerHTML = '<h3>For example</h3><ul>' + bad.slice(0, 5).map(([, k]) => {
@@ -372,7 +388,7 @@ function drawBroken() {
     return `<li><code>${esc(i.shown)}</code>${given ? ` <span class="dim">with ${given}</span>` : ''}<br>${esc(mistake({ inst: i, should: e.good, did: e.did }).replace(/^\S+ goes wrong: /, '').replace(/^(it|the|memory)\b/, w => w[0].toUpperCase() + w.slice(1)))}</li>`;
   }).join('') + '</ul>';
 }
-function setFault(f) { s.fault = f; if (f && s.cpu !== 'single') s.cpu = 'single'; compile(); store(); }
+function setFault(f) { s.faults[s.cpu] = f; compile(); store(); }
 
 // ---- The timeline: instructions down, clock cycles across ----
 let drawn = {}; // the cycle that the timeline shows, and its arrows
@@ -394,6 +410,7 @@ function drawGrid() {
   for (let c = from; c <= to; c++) html += `<div class="c${c === s.at ? ' on' : ''}" style="grid-area:1/${c - from + 2}">${c <= total() ? c : ''}</div>`;
   const wrong = new Set(s.cpu === 'pipe' ? pipe.cycles.flatMap((c, k) => real(c.notes).filter(n => n.type === 'stale').map(n => `${n.row}:${k + 1}`)) : []);
   if (s.cpu === 'single') for (const r of rows) if (r.wrong) wrong.add(`${r.id}:${r.id + 1}`);
+  if (s.cpu === 'multi' && fault()) run().cycles.forEach((c, k) => { if (c.should) wrong.add(`${Object.values(c.slots).find(v => v !== null)}:${k + 1}`); });
   rows.forEach((r, n) => {
     const dead = r.killedAt && r.killedAt <= s.at;
     html += `<div class="n${dead ? ' dead' : ''}" style="grid-area:${n + 2}/1" title="${esc(r.inst.shown)}">${esc(r.inst.shown)}</div>`;
@@ -578,7 +595,7 @@ $('example').onchange = e => {
   if (ex[4]?.wait) s.cpu = 'pipe'; // counting NOPs only makes sense there
   if (ex[5]) Object.assign(s, { cpu: 'single', view: 'path' });
   if (ex[3]) $('time').open = true;
-  s.fault = ex[5] || '';
+  s.faults = { single: ex[5] || '', multi: '' };
   Object.assign(s, { given: { ...(ex[3] || GIVEN) }, pl: ex[4] ? { ...COURSE, ...ex[4] } : { ...s.pl, wait: 'all', branchIn: 'X' }, src: ex[2], at: s.cpu === 'pipe' ? ex[1] : 1 });
   $('src').value = s.src; $('src').scrollTop = 0;
   pickExample(); compile(); store();
@@ -619,22 +636,17 @@ $('add').onclick = () => {
   s.at = 1;
   pickExample(); compile(); store();
 };
-$('fault').innerHTML = '<option value="">None, it works</option>' + [
-  ['Faults like in exams', Object.entries(FAULTS)],
-  ['Cut a wire', Object.entries(WIRES).map(([k, v]) => ['cut:' + k, v[0].toUpperCase() + v.slice(1)])],
-  ['A control signal is stuck', Object.entries(STUCK).flatMap(([k, list]) => list.map(v => [`sig:${k}:${v}`, `${k} = ${v}`]))],
-].map(([g, list]) => `<optgroup label="${g}">${list.map(([v, n]) => `<option value="${v}">${n}</option>`).join('')}</optgroup>`).join('');
 $('fault').onchange = e => setFault(e.target.value);
 $('repair').onclick = () => setFault('');
 $('what').onclick = () => { s.broken = $('break').open = true; drawBroken(); $('break').scrollIntoView({ block: 'start', behavior: 'smooth' }); };
-$('break').ontoggle = () => { s.broken = $('break').open; if (s.cpu === 'single') drawBroken(); store(); };
+$('break').ontoggle = () => { s.broken = $('break').open; if (s.cpu !== 'pipe' && prog) drawBroken(); store(); };
 $('view').onclick = e => { const v = e.target.dataset.v; if (v) { stop(); s.view = v; draw(); store(); } };
 $('path').onclick = e => {
   const { w } = e.target.dataset, sig = e.target.closest('[data-s]')?.dataset.s;
-  if (w) return setFault(s.fault === 'cut:' + w ? '' : 'cut:' + w);
+  if (w) return setFault(fault() === 'cut:' + w ? '' : 'cut:' + w);
   if (!sig) return;
   // Each click goes to the next value, and after the last one the signal works again
-  const list = STUCK[sig], at = list.indexOf(s.fault.split(':')[1] === sig ? s.fault.split(':')[2] : '');
+  const list = BREAK[s.cpu].stuck[sig], at = list.indexOf(fault().split(':')[1] === sig ? fault().split(':')[2] : '');
   setFault(at + 1 < list.length ? `sig:${sig}:${list[at + 1]}` : '');
 };
 $('pipe').onclick = cpu('pipe');
@@ -652,7 +664,7 @@ $('play').onclick = () => {
   if (s.at === total()) go(1);
   $('play').textContent = 'Pause';
   // The datapath needs time to show the whole trip of an instruction
-  timer = setInterval(() => go(s.at + 1), s.cpu === 'single' && s.view === 'path' ? 2400 : 800);
+  timer = setInterval(() => go(s.at + 1), s.cpu !== 'pipe' && s.view === 'path' ? { single: 2400, multi: 1800 }[s.cpu] : 800);
 };
 $('grid').onclick = e => { const c = e.target.closest('[data-c]'); if (c) { stop(); go(Number(c.dataset.c), NAMES[c.dataset.k] ? c.dataset.k : null); } };
 addEventListener('keydown', e => {
@@ -725,7 +737,9 @@ function start(old) {
   if (saved && typeof saved.src === 'string') s = { ...s, ...saved, given: { ...GIVEN, ...saved.given }, pl: { ...pipeline({ forwarding: saved.fwd !== false }), ...saved.pl }, at: Number(saved.at) || 1 };
   if (!['single', 'multi', 'pipe'].includes(s.cpu)) s.cpu = 'pipe';
   if (s.view !== 'grid') s.view = 'path';
-  if (![...$('fault').options].some(o => o.value === s.fault)) s.fault = '';
+  s.faults = { single: saved?.fault || '', multi: '', ...saved?.faults };
+  delete s.fault;
+  for (const k in s.faults) try { if (!Object.keys(BREAK[k].faults).includes(s.faults[k]) && !s.faults[k].includes(':')) s.faults[k] = ''; } catch { s.faults = { single: '', multi: '' }; }
   $('src').value = s.src;
   pickExample();
   compile();
