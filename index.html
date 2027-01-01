@@ -211,7 +211,7 @@ input[type=checkbox]:focus-visible{outline:2px solid var(--accent);outline-offse
 // While a new version rolls out, the server can still send an old script with the new page, and browsers
 // would keep it. So check each script's fingerprint before running it, and ask again if it is an old one.
 {
-const SCRIPTS = { 'rv.js': 'd446ada547', 'datapath.js': 'e224ca8271', 'quiz.js': '072ddca3ac', 'app.js': 'b1917b943c' }; // filled in by "npm run stamp"
+const SCRIPTS = { 'rv.js': 'd446ada547', 'datapath.js': 'e224ca8271', 'quiz.js': '072ddca3ac', 'app.js': 'fce17e8a88' }; // filled in by "npm run stamp"
 const add = set => document.body.append(Object.assign(document.createElement('script'), { async: false }, set));
 const print = async text => [...new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(text)))].map(b => b.toString(16).padStart(2, '0')).join('').slice(0, 10);
 async function get([name, want]) {

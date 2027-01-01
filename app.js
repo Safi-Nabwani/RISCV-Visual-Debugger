@@ -114,6 +114,12 @@ loop: add  t1, t1, t0
       addi t0, t0, -1
       bnez t0, loop`, null, null, 'nosign'],
 ];
+// What "My program" starts with, until the reader writes something
+const BLANK = `# Write your program here.
+.text
+      li   t0, 2
+      li   t1, 3
+      add  t2, t0, t1`;
 // What a timing question gives you. These are the lecture's numbers
 const GIVEN = { fetch: 200, read: 100, alu: 200, mem: 200, write: 100, unit: 'ps' };
 const STEPS = ['fetch', 'read', 'alu', 'mem', 'write'];
@@ -124,7 +130,7 @@ const DIRECT = { on: false, single: '6', multi: '4', pipe: '4' }; // cycle times
 const COURSE = pipeline(); // the pipeline as the lecture builds it
 const PRESETS = { course: {}, nounit: { wait: 'none' }, nofwd: { forwarding: false }, bare: { forwarding: false, wait: 'none' } };
 
-let s = { src: EXAMPLES[0][2], cpu: 'pipe', pl: { ...COURSE }, faults: { single: '', multi: '' }, view: { single: 'path', multi: 'path', pipe: 'grid' }, at: 4, hex: false, all: false, more: false, why: false, given: { ...GIVEN }, mix: { ...MIX }, direct: { ...DIRECT }, quiz: { ...QUIZ0 }, kept: null };
+let s = { src: EXAMPLES[0][2], cpu: 'pipe', pl: { ...COURSE }, faults: { single: '', multi: '' }, view: { single: 'path', multi: 'path', pipe: 'grid' }, at: 4, hex: false, all: false, more: false, why: false, given: { ...GIVEN }, mix: { ...MIX }, direct: { ...DIRECT }, quiz: { ...QUIZ0 }, kept: null, own: '', older: '' };
 let ended = false;
 let pick = null; // the stage the reader chose to look inside, until the clock moves
 let prog = null, one = null, sick = null, multi = null, sickMulti = null, pipe = null, need = null, before = null, timer = null, wait = null;
@@ -638,28 +644,44 @@ function draw() {
 // ---- Controls ----
 const GROUPS = [['Learn one thing', [0, 1, 2, 3]], ['Exam style', [7, 6, 8]], ['Whole programs', [4, 5]]];
 $('example').innerHTML = '<option value="">My program</option>' + GROUPS.map(([g, list]) => `<optgroup label="${g}">${list.map(i => `<option value="${i}">${EXAMPLES[i][0]}</option>`).join('')}</optgroup>`).join('');
+// Every change to the code goes through here. Editing an example makes it the reader's program, and
+// the one they had before stays in the list. Code from a practice question is never theirs.
+let undo = null; // what the list held before the first change, in case the change is undone
+function write(text) {
+  const mine = s.src === s.own;
+  s.src = text;
+  if (s.kept) return;
+  if (EXAMPLES.some(e => e[2] === text)) { if (undo) Object.assign(s, undo); undo = null; return; }
+  if (!mine) { undo = { own: s.own, older: s.older }; if (s.own) s.older = s.own; }
+  s.own = text;
+}
 const pickFrom = i => { $('example').value = i; $('example').onchange({ target: $('example') }); };
 $('examples').onclick = e => { const k = e.target.dataset.ex; if (k) pickFrom(EXAM[k]); };
 const EXAM = { nops: 7, times: 6, broken: 8 };
-const pickExample = () => { const i = EXAMPLES.findIndex(e => e[2] === s.src); $('example').value = i < 0 ? '' : i;
+const pickExample = () => { const i = EXAMPLES.findIndex(e => e[2] === s.src);
+  const old = $('example').querySelector('[value=older]');
+  if (!s.older) old?.remove(); else if (!old) $('example').options[0].insertAdjacentHTML('afterend', '<option value="older">My earlier program</option>');
+  $('example').value = i < 0 ? '' : i;
   $('exam').hidden = !GROUPS[1][1].includes(i); // the exam buttons belong to the exam examples
   for (const b of $('exam').querySelectorAll('button')) b.setAttribute('aria-pressed', EXAM[b.dataset.ex] === i);
 };
 $('example').onchange = e => {
-  const ex = EXAMPLES[e.target.value];
-  if (!ex) return pickExample();
-  pick = null;
+  const k = e.target.value;
+  if (k === 'older') [s.own, s.older] = [s.older, s.own]; // the two trade places
+  const ex = EXAMPLES[k] || ['', 1, s.own || BLANK, s.given];
+  pick = undo = null;
   before = null;
   if (ex[4]?.wait) s.cpu = 'pipe'; // counting NOPs only makes sense there
   if (ex[5]) { s.cpu = 'single'; s.view.single = 'path'; }
-  if (ex[3]) { $('time').open = true; s.mix.on = s.direct.on = false; }
+  if (EXAMPLES[k] && ex[3]) { $('time').open = true; s.mix.on = s.direct.on = false; }
   s.faults = { single: ex[5] || '', multi: '' };
   Object.assign(s, { given: { ...(ex[3] || GIVEN) }, pl: ex[4] ? { ...COURSE, ...ex[4] } : { ...s.pl, wait: 'all', branchIn: 'X' }, src: ex[2], at: s.cpu === 'pipe' ? ex[1] : 1 });
   $('src').value = s.src; $('src').scrollTop = 0;
   pickExample(); compile(); store();
+  if (ex[2] === BLANK) $('src').focus();
 };
 $('src').oninput = () => {
-  s.src = $('src').value;
+  write($('src').value);
   before = null;
   drawGutter(); store();
   clearTimeout(wait);
@@ -695,7 +717,9 @@ $('where').onclick = $('change').onclick = openSetup;
 $('add').onclick = () => {
   const old = before;
   before = old === null ? s.src : null;
+  const mine = s.src === s.own;
   s.src = $('src').value = old ?? withNops(s.src, prog, need);
+  if (mine) s.own = s.src;
   s.at = 1;
   pickExample(); compile(); store();
 };
@@ -914,6 +938,7 @@ function start(old) {
   s.view = Object.fromEntries(['single', 'multi', 'pipe'].map(k => [k, ['path', 'grid'].includes(both?.[k]) ? both[k] : k === 'pipe' ? 'grid' : 'path']));
   delete s.fault;
   for (const k in s.faults) try { if (!Object.keys(BREAK[k].faults).includes(s.faults[k]) && !s.faults[k].includes(':')) s.faults[k] = ''; } catch { s.faults = { single: '', multi: '' }; }
+  if (!s.own && !s.kept && !EXAMPLES.some(e => e[2] === s.src)) s.own = s.src; // saved before "My program" had a place
   $('src').value = s.src;
   pickExample();
   compile();
