@@ -436,3 +436,8 @@ test('percentages: lost cycles follow the pipeline settings', () => {
   assert.equal(cpi({ forwarding: false }), 1.72); // 2 cycles for the result before, 1 for the one before that
   assert.equal(cpi({ forwarding: false, WD: false }), 1.92);
 });
+
+test('a wrong guess at the very end of the program costs nothing', () => {
+  const r = runPipeline(assemble('li t0, 1\nnop\nnop\nnop\nbeqz t0, top\ntop:'), { predict: 'taken' }), last = runPipeline(assemble('top: li t0, 1\nbeqz t0, top'), { predict: 'taken' });
+  for (const { stats } of [r, last]) assert.deepEqual([stats.jumps, stats.cycles], [0, stats.instructions + 4 + stats.stalls]);
+});

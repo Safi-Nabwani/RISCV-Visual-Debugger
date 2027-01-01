@@ -119,11 +119,12 @@ const GIVEN = { fetch: 200, read: 100, alu: 200, mem: 200, write: 100, unit: 'ps
 const STEPS = ['fetch', 'read', 'alu', 'mem', 'write'];
 // A question without code. Kept as typed, because "1/3" is allowed too
 const MIX = { on: false, calc: '35', load: '20', store: '15', branch: '30', jump: '0', use: '50', taken: '50', near: '0', far: '0', n: '' };
+const QUIZ0 = { open: false, topic: 'all', seed: 0, done: false, tried: false, right: 0, total: 0 }; // practice mode
 const DIRECT = { on: false, single: '6', multi: '4', pipe: '4' }; // cycle times, when the question gives them
 const COURSE = pipeline(); // the pipeline as the lecture builds it
 const PRESETS = { course: {}, nounit: { wait: 'none' }, nofwd: { forwarding: false }, bare: { forwarding: false, wait: 'none' } };
 
-let s = { src: EXAMPLES[0][2], cpu: 'pipe', pl: { ...COURSE }, faults: { single: '', multi: '' }, view: { single: 'path', multi: 'path', pipe: 'grid' }, at: 4, hex: false, all: false, more: false, why: false, given: { ...GIVEN }, mix: { ...MIX }, direct: { ...DIRECT } };
+let s = { src: EXAMPLES[0][2], cpu: 'pipe', pl: { ...COURSE }, faults: { single: '', multi: '' }, view: { single: 'path', multi: 'path', pipe: 'grid' }, at: 4, hex: false, all: false, more: false, why: false, given: { ...GIVEN }, mix: { ...MIX }, direct: { ...DIRECT }, quiz: { ...QUIZ0 }, kept: null };
 let ended = false;
 let pick = null; // the stage the reader chose to look inside, until the clock moves
 let prog = null, one = null, sick = null, multi = null, sickMulti = null, pipe = null, need = null, before = null, timer = null, wait = null;
@@ -232,7 +233,7 @@ function brief(n) {
   if (pipe.rows[n.row].x.stop) return 'The program stops here.';
   const lost = pipe.rows.filter(r => r.killedAt === s.at + 1).length;
   const cost = COST[s.pl.branchIn];
-  return `${me} ${pipe.rows[n.row].x.target === null ? 'does not jump, but the CPU guessed that it would' : 'jumps'}, so ${lost ? `${lost} wrong instruction${lost > 1 ? 's are' : ' is'} thrown away` : `${cost} cycle${cost > 1 ? 's are' : ' is'} lost`}.`;
+  return `${me} ${pipe.rows[n.row].x.target === null ? 'does not jump, but the CPU guessed that it would' : 'jumps'}, so ${lost ? `${lost} wrong instruction${lost > 1 ? 's are' : ' is'} thrown away` : run().cycles[s.at - 1].next.value < prog.end ? `${cost} cycle${cost > 1 ? 's are' : ' is'} lost` : 'the program ends'}.`;
 }
 // ---- Multi-cycle: the controller's state, in words and as a diagram ----
 function stateStory(c) {
@@ -328,7 +329,7 @@ const quietly = ({ inst: i, reg, mem, x }) => {
   return i.fmt === 'E' ? `${me} is a system call. It does not use the datapath.` : i.fmt === 'B' ? `${me} compares ${ABI[i.rs1]} and ${ABI[i.rs2]}, and ${x.taken ? `jumps to ${x.target}` : 'carries on'}.`
     : mem ? `${me} stores ${num(mem.value)} in memory.` : `${me} ${reg ? `writes ${num(reg.value)} to ${ABI[reg.reg]}` : 'writes no register'}${x.target === null ? '' : ` and jumps to ${x.target}`}.`;
 };
-const faultName = f => f.startsWith('cut:') ? `Cut wire: ${BREAK[s.cpu].wires[f.slice(4)]}` : f.startsWith('sig:') ? `${f.split(':')[1]} is stuck at ${f.split(':')[2]}` : BREAK[s.cpu].faults[f];
+const faultName = (f, cpu = s.cpu) => f.startsWith('cut:') ? `Cut wire: ${BREAK[cpu].wires[f.slice(4)]}` : f.startsWith('sig:') ? `${f.split(':')[1]} is stuck at ${f.split(':')[2]}` : BREAK[cpu].faults[f];
 // How an instruction went wrong, compared with a healthy CPU
 function mistake({ inst, should: good, did }) {
   if (!good) return '';
@@ -368,6 +369,11 @@ function drawPath() {
   drawBroken();
 }
 let known = null;
+// One case where a broken CPU and a healthy one disagree
+function instance(e) {
+  const i = e.inst, given = [...new Set(['RIHLSB'.includes(i.fmt) ? `${ABI[i.rs1]} = ${num(e.a)}` : '', 'RSB'.includes(i.fmt) ? `${ABI[i.rs2]} = ${num(e.b)}` : '', 'BJ'.includes(i.fmt) || i.op === 'auipc' || i.op === 'jalr' ? `PC = ${e.pc}` : ''])].filter(Boolean).join(', ');
+  return `<code>${esc(i.shown)}</code>${given ? ` <span class="dim">with ${given}</span>` : ''}<br>${esc(mistake({ inst: i, should: e.good, did: e.did }).replace(/^\S+ goes wrong: /, '').replace(/^(it|the|memory)\b/, w => w[0].toUpperCase() + w.slice(1)))}`;
+}
 let listed = '';
 function drawBroken() {
   const f = fault(), { faults, wires, stuck } = BREAK[s.cpu];
@@ -387,9 +393,8 @@ function drawBroken() {
   const some = k => k.ops.every(o => o.fails) ? '' : ` <span class="dim">only ${k.ops.filter(o => o.fails).map(o => o.op).join(', ')}</span>`;
   $('alive').innerHTML = `<h3>Can go wrong</h3><ul class="bad">${bad.map(([n, k]) => `<li><b>${n}</b>${some(k)}</li>`).join('') || '<li>Nothing</li>'}</ul><h3>Still work</h3><p class="ok">${good.map(([n]) => `<span>${n}</span>`).join('') || 'None of them'}</p>`;
   $('proof').innerHTML = '<h3>For example</h3><ul>' + bad.slice(0, 5).map(([, k]) => {
-    const e = k.ops.map(o => o.example).filter(Boolean).sort((a, b) => a.weight - b.weight)[0], i = e.inst;
-    const given = [...new Set(['RIHLSB'.includes(i.fmt) ? `${ABI[i.rs1]} = ${num(e.a)}` : '', 'RSB'.includes(i.fmt) ? `${ABI[i.rs2]} = ${num(e.b)}` : '', 'BJ'.includes(i.fmt) || i.op === 'auipc' || i.op === 'jalr' ? `PC = ${e.pc}` : ''])].filter(Boolean).join(', ');
-    return `<li><code>${esc(i.shown)}</code>${given ? ` <span class="dim">with ${given}</span>` : ''}<br>${esc(mistake({ inst: i, should: e.good, did: e.did }).replace(/^\S+ goes wrong: /, '').replace(/^(it|the|memory)\b/, w => w[0].toUpperCase() + w.slice(1)))}</li>`;
+    const e = k.ops.map(o => o.example).filter(Boolean).sort((a, b) => a.weight - b.weight)[0];
+    return `<li>${instance(e)}</li>`;
   }).join('') + '</ul>';
 }
 function setFault(f) { s.faults[s.cpu] = f; compile(); store(); }
@@ -727,7 +732,7 @@ $('play').onclick = () => {
 $('grid').onclick = e => { const c = e.target.closest('[data-c]'); if (c) { stop(); go(Number(c.dataset.c), NAMES[c.dataset.k] ? c.dataset.k : null); } };
 addEventListener('keydown', e => {
   if (e.key === 'Escape') $('menu').open = false;
-  if (e.target.matches('textarea, select, input') || e.ctrlKey || e.metaKey || e.altKey || !prog) return;
+  if (e.target.matches('textarea, select, input') || e.ctrlKey || e.metaKey || e.altKey || !prog || s.quiz.open) return;
   if (e.key === 'ArrowRight') $('step').click();
   else if (e.key === 'ArrowLeft') $('back').click();
   else return;
@@ -736,6 +741,114 @@ addEventListener('keydown', e => {
 let width = 0;
 const watchSize = new ResizeObserver(() => { const w = $('grid').clientWidth; if (w && w !== width) { width = w; if (prog && run().cycles.length) drawGrid(); } });
 
+// ---- Practice: answer first, then check, then watch it happen ----
+let question = null;
+function drawRoom(focus) {
+  const z = s.quiz;
+  $('room').hidden = !z.open;
+  document.querySelector('main').hidden = z.open;
+  $('practice').setAttribute('aria-pressed', z.open);
+  $('practice').textContent = z.open ? 'Debugger' : 'Practice';
+  $('watch').hidden = !s.kept;
+  if (!z.open) return;
+  if (!z.seed) return ask(focus);
+  const q = question = QUIZ.make(z.topic, z.seed);
+  $('topics').innerHTML = Object.entries({ all: 'Everything', ...QUIZ.TOPICS }).map(([k, name]) => `<button type="button" data-topic="${k}" aria-pressed="${k === z.topic}">${name}</button>`).join('');
+  $('ask').textContent = q.ask;
+  $('terms').innerHTML = [...(q.fault ? [`<b>${esc(faultName(q.fault, q.cpu))}.</b>`] : []), ...q.rules.map(esc)].map(l => `<li>${l}</li>`).join('');
+  const rows = list => list ? `<table>${list.map(([a, b]) => `<tr><td>${a}</td><td>${b}</td></tr>`).join('')}</table>` : '';
+  $('facts').innerHTML = rows(q.table) + rows(q.times);
+  $('qcode').hidden = !q.code;
+  $('qcode').innerHTML = (q.code || '').split('\n').map((l, n) => `<i>${n + 1}</i>${esc(l)}`).join('\n');
+  $('qpic').hidden = !q.fault;
+  document.querySelector('.halves').classList.toggle('tall', !!q.fault);
+  $('qpic').innerHTML = q.fault ? drawDatapath(q.cpu, { single: runSingle, multi: runMulti }[q.cpu](assemble('add t0, t0, t0')).cycles[0], { num, fault: q.fault }).svg : '';
+  $('guess').disabled = false;
+  $('typed').hidden = q.kind !== 'number';
+  $('guess').value = '';
+  $('unit').textContent = q.unit || '';
+  $('choices').hidden = q.kind !== 'pick';
+  $('choices').innerHTML = (q.options || []).map((o, k) => `<label><input type="checkbox" value="${k}">${esc(o.text)}</label>`).join('');
+  $('verdict').textContent = '';
+  $('verdict').className = '';
+  $('see').textContent = { time: 'See the whole calculation', broken: 'Open this CPU', value: 'Watch it run' }[q.topic] || 'Watch it run';
+  drawScore();
+  if (z.done) reveal(solution(q));
+  else { $('try').hidden = false; $('after').hidden = true; $('reason').innerHTML = ''; }
+  if (focus) (q.kind === 'number' && !z.done && matchMedia('(pointer:fine)').matches ? $('guess') : $('ask')).focus({ preventScroll: true });
+}
+const drawScore = () => { const { right, total } = s.quiz; $('score').innerHTML = total ? `<b>${right} of ${total}</b> right on the first try <button type="button" id="reset" class="link">Start over</button>` : 'Only your first try counts.'; };
+const solution = q => q.kind === 'pick' ? 'Each one is marked above.' : `The answer is ${answerOf(q)}.`;
+const answerOf = q => `${tidy(q.answer)}${q.unit ? (q.unit.startsWith('×') ? 'N ns' : ` ${q.answer === 1 ? q.unit.replace(/s$/, '') : q.unit}`) : ''}`;
+function ask(focus) { Object.assign(s.quiz, { seed: 1 + Math.floor(Math.random() * 2 ** 31), done: false, tried: false }); drawRoom(focus); store(); }
+const picked = () => [...$('choices').querySelectorAll('input:checked')].map(b => Number(b.value));
+function reveal(text, good = null) {
+  const q = question, mine = picked();
+  s.quiz.done = true;
+  $('verdict').textContent = text;
+  $('verdict').className = good ? 'yes' : '';
+  $('reason').innerHTML = q.why.map(w => `<li>${esc(w)}</li>`).join('');
+  if (q.kind === 'pick') [...$('choices').children].forEach((label, k) => {
+    const o = q.options[k];
+    label.className = `${o.right ? 'bad' : 'fine'}${mine.length && o.right !== mine.includes(k) ? ' missed' : ''}`;
+    label.querySelector('input').disabled = true;
+    label.insertAdjacentHTML('beforeend', `<b>${o.right ? 'Can go wrong' : 'Always works'}</b>${o.right ? `<small>${instance(o.example)}</small>` : ''}`);
+  });
+  $('guess').disabled = true;
+  $('try').hidden = true;
+  $('after').hidden = false;
+  drawScore();
+}
+$('reply').onsubmit = e => {
+  e.preventDefault();
+  const q = question, z = s.quiz;
+  if (z.done) return;
+  const typed = $('guess').value.trim().replace(/−/g, '-'), value = q.kind === 'pick' ? picked() : typed.startsWith('-') ? -amount(typed.slice(1)) : amount(typed);
+  if (q.kind === 'pick' ? !value.length : Number.isNaN(value)) { $('verdict').className = ''; $('verdict').textContent = q.kind === 'pick' ? 'Pick at least one.' : 'Write a number first.'; return; }
+  const good = QUIZ.check(q, value);
+  if (!z.tried) { z.tried = true; z.total++; if (good) z.right++; }
+  if (good) { reveal(q.kind === 'pick' ? 'Right.' : `Right, ${answerOf(q)}.`, true); $('another').focus({ preventScroll: true }); }
+  else { $('verdict').className = 'no'; $('verdict').textContent = 'Not quite. Try again, or show the answer.'; drawScore(); $('guess').select(); }
+  store();
+};
+$('tell').onclick = () => { const z = s.quiz; if (!z.tried) { z.tried = true; z.total++; } reveal(solution(question)); $('another').focus({ preventScroll: true }); store(); };
+$('another').onclick = () => ask(true);
+$('score').onclick = e => { if (e.target.id === 'reset') { s.quiz.right = s.quiz.total = 0; drawScore(); store(); } };
+$('topics').onclick = e => { const k = e.target.dataset.topic; if (k && k !== s.quiz.topic) { s.quiz.topic = k; ask(true); } };
+// Opening a question in the debugger puts the reader's own work aside until they come back
+const OWN = ['src', 'cpu', 'pl', 'faults', 'given', 'mix', 'direct', 'at', 'view', 'setup', 'broken'];
+const TOUR = `# A bit of everything, to see what breaks.
+.data
+nums: .word 5, -3
+.text
+      lw   t0, 0(gp)
+      lw   t1, 4(gp)
+      add  t2, t0, t1
+      sw   t2, 4(gp)
+      addi t3, t2, -2
+      beqz t3, skip
+      lui  t4, 1
+skip: jal  ra, end
+      sub  t5, t0, t1
+end:  auipc t6, 0`;
+function load() { $('src').value = s.src; before = null; pick = null; pickExample(); compile(); store(); }
+$('see').onclick = () => {
+  const { show: w, topic } = question;
+  s.kept ||= JSON.parse(JSON.stringify(Object.fromEntries(OWN.map(k => [k, s[k]]))));
+  Object.assign(s, { src: w.src || (topic === 'broken' ? TOUR : s.src), cpu: w.cpu, at: 1, pl: { ...COURSE, ...w.pl }, faults: { single: '', multi: '' }, given: { ...GIVEN, ...w.given }, mix: { ...MIX, ...w.mix, on: !!w.mix }, direct: { ...DIRECT }, setup: !!w.setup, broken: !!w.fault });
+  if (w.fault) s.faults[w.cpu] = w.fault;
+  s.view[w.cpu] = w.cpu === 'pipe' ? 'grid' : 'path';
+  s.quiz.open = false;
+  load();
+  drawRoom();
+  const part = w.mix || w.time ? 'time' : w.setup ? 'setup' : w.fault ? 'break' : '';
+  if (part) $(part).open = true;
+  (w.mix || w.setup ? $(part) : $('watch')).scrollIntoView({ block: w.mix || w.setup ? 'start' : 'nearest' });
+  (part ? $(part).querySelector('summary') : $('step')).focus({ preventScroll: true });
+};
+function comeBack() { if (s.kept) { Object.assign(s, s.kept); s.kept = null; load(); } }
+$('practice').onclick = $('return').onclick = () => { stop(); comeBack(); s.quiz.open = !s.quiz.open; drawRoom(s.quiz.open); scrollTo(0, 0); store(); };
+
 // ---- The opening guide: dims the page and lights up one part at a time ----
 const CARDS = [
   ['#prog', 'Your program', 'Write RISC-V code here, or pick a ready example at the top.'],
@@ -743,6 +856,7 @@ const CARDS = [
   ['.ctl', 'Move the clock', 'Step goes forward one cycle and Back undoes it. You can also use the arrow keys or drag the slider.'],
   ['#notes', 'What just happened?', 'This line explains the current cycle: who waits, who gets a value early, and why. Open the arrow below it for more.'],
   ['#cpus', 'Three CPUs', 'Run the same program on each one and compare. Under the timeline you can change what the pipeline can do, to match an exam question.'],
+  ['#practice', 'Practice', 'Exam-style questions, as many as you want. Answer first, then check, then watch it run.'],
 ];
 let card = -1;
 function guide(n) {
@@ -792,7 +906,7 @@ addEventListener('scroll', placeCard, { passive: true });
 function start(old) {
   let saved = old && old.src !== undefined ? old : null;
   if (!saved) try { saved = JSON.parse(localStorage.getItem('riscv-debugger')); } catch { /* start fresh */ }
-  if (saved && typeof saved.src === 'string') s = { ...s, ...saved, given: { ...GIVEN, ...saved.given, fetch: saved.given?.fetch ?? saved.given?.mem ?? GIVEN.fetch }, mix: { ...MIX, ...saved.mix }, direct: { ...DIRECT, ...saved.direct }, pl: { ...pipeline({ forwarding: saved.fwd !== false }), ...saved.pl }, at: Number(saved.at) || 1 };
+  if (saved && typeof saved.src === 'string') s = { ...s, ...saved, given: { ...GIVEN, ...saved.given, fetch: saved.given?.fetch ?? saved.given?.mem ?? GIVEN.fetch }, mix: { ...MIX, ...saved.mix }, direct: { ...DIRECT, ...saved.direct }, quiz: { ...QUIZ0, ...saved.quiz }, kept: saved.kept || null, pl: { ...pipeline({ forwarding: saved.fwd !== false }), ...saved.pl }, at: Number(saved.at) || 1 };
   if (!['single', 'multi', 'pipe'].includes(s.cpu)) s.cpu = 'pipe';
   s.faults = { single: saved?.fault || '', multi: '', ...saved?.faults };
   const view = saved?.view, both = typeof view === 'string' ? { single: view, multi: view } : view;
@@ -803,9 +917,10 @@ function start(old) {
   pickExample();
   compile();
   watchSize.observe($('grid'));
+  drawRoom();
   let seen = !!old?.src; // a page that only reloaded for an update
   try { seen ||= !!localStorage.getItem('riscv-debugger-guide'); } catch { /* show it */ }
-  if (!seen) guide(0);
+  if (!seen && !s.quiz.open) guide(0);
 }
 window.claude?.hot?.snapshot(() => s);
 if (window.claude?.hot?.ready) window.claude.hot.ready(start); else start(window.claude?.hot?.data);

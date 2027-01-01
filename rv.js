@@ -808,8 +808,8 @@ function runPipeline(prog, options) {
       const names = lost.map(r => r.inst.shown).join(' and '), cost = COST[p.branchIn];
       if (by.x.stop) { if (lost.length) note('flush', by, `The program stops here, so ${names} ${lost.length > 1 ? 'are' : 'is'} thrown away.`); }
       else note('flush', by, (by.x.target === null ? `${short(by)} doesn't jump, but the CPU had guessed that it would. It finds out in ${p.branchIn}. ` : `${short(by)} jumps to ${hex(target)}, and the CPU only acts on it in ${p.branchIn}. `) +
-        (lost.length ? `${names} ${lost.length > 1 ? 'were' : 'was'} fetched by mistake and become${lost.length > 1 ? '' : 's'} NOP${lost.length > 1 ? 's' : ''}. ` : '') + `Cost: ${cost} cycle${cost > 1 ? 's' : ''}.`);
-      if (!by.x.stop) jumps++;
+        (lost.length ? `${names} ${lost.length > 1 ? 'were' : 'was'} fetched by mistake and become${lost.length > 1 ? '' : 's'} NOP${lost.length > 1 ? 's' : ''}. ` : '') + (target < prog.end ? `Cost: ${cost} cycle${cost > 1 ? 's' : ''}.` : 'The program ends here, so no cycle is lost.'));
+      if (!by.x.stop && target < prog.end) jumps++; // with nothing left to fetch, no cycle is lost
       if (late) M = null;
       X = early ? D : null;
       D = F = null;
