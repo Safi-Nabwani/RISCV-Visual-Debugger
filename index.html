@@ -56,6 +56,8 @@ main{display:grid;gap:16px;padding-top:0;grid-template-columns:minmax(0,350px) m
 #path .live{filter:drop-shadow(0 0 4px color-mix(in srgb,var(--k) 70%,transparent))}#path .run{stroke:var(--k);stroke-width:3.5;stroke-dasharray:1;animation:flow .22s linear var(--t) backwards}#path .live .tip{fill:var(--k);animation:show .01s linear calc(var(--t) + .2s) backwards}@keyframes show{from{opacity:0}to{opacity:1}}
 #path .box{fill:#1b1828;stroke:#6a6289;stroke-width:1.500}#path .box.hurt{stroke:var(--X);stroke-width:3;fill:#33191f}#path .ctl{fill:#1f1836;stroke:#4a3c80}#path text{fill:var(--dim);text-anchor:middle}#path .title{fill:var(--ink);font-weight:700}#path .pin{font-size:12px;text-anchor:start}#path .pin.r{text-anchor:end}#path .v,#path .inst{font:600 14px var(--mono);fill:var(--ink)}#path .inst{font-size:13px;fill:#cbbcff}#path .bits{font-size:12px;text-anchor:start}#path .bits tspan{font:600 13px var(--mono);fill:var(--k)}
 #path .temp{fill:#241c40;stroke:#6b57b5}#path .temp.wrote{stroke:var(--k);stroke-width:2.500}#path .name{font-size:12px;font-weight:700;fill:#cbbcff}#path .long{font-size:12px!important}#path .inst{paint-order:stroke;stroke:#100e18;stroke-width:6px}#path .gone{opacity:0;animation:gone .01s linear var(--t) backwards}#path .gone.still{opacity:0}#path .come{animation:show .01s linear var(--t) backwards}@keyframes gone{from{opacity:1}to{opacity:0}}
+#path .P{--k:var(--accent)}#path .stage .band{fill:var(--k);opacity:.06}#path .stage.none .band{opacity:.025}#path .stage text{text-anchor:start}#path .where{font-size:14px;fill:var(--dim)}#path .where .k{font-weight:800;fill:var(--k)}#path .who{font:600 14px var(--mono);fill:var(--k)}#path .none .who{fill:#6d6785}#path .who.dropped{text-decoration:line-through;fill:#8d86a6}#path .state{font-weight:700}#path .wait{fill:var(--D)}#path .lost{fill:var(--X)}
+#path .pipe .temp{fill:#1b1828;stroke:#5a5376}#path .pipe .temp.full{fill:#241c40;stroke:color-mix(in srgb,var(--k) 65%,#1b1828)}#path .pipe .held{stroke:var(--D)!important;stroke-width:2.500;stroke-dasharray:6 4}#path .stale{text-decoration:line-through;fill:#8d86a6!important}#path .tiny{font-size:11px!important}#path .reg{font:600 12px var(--mono);fill:var(--k,#cbbcff)}#path .dim .way{stroke:#5b4a94}#path .dim .off{stroke:#6b57b5;stroke-dasharray:1 7;stroke-linecap:round}#path .pipe .hits path:hover{stroke:#a78bfa59}#path .pipe .sig{cursor:default}#path .pipe .sig:hover rect{fill:transparent}#path .pipe .sig:not(.idle) .v{fill:var(--k)}
 #path .bits.F tspan{fill:var(--F)}#path .pill{animation:show .12s ease-out var(--t) backwards}#path .pill rect{fill:#100e18;stroke:var(--k);stroke-width:1.500}#path .pill text{font:600 15px var(--mono);fill:var(--k)}
 #path .pill .long{font-size:13px}
 #path .sig{cursor:pointer}#path .sig rect{fill:transparent}#path .sig:hover rect{fill:#3a2c6b}#path .sig text{font-size:13px;pointer-events:none}#path .sig .v{fill:#cbbcff}#path .sig.idle .v{fill:#6d6785}#path .sig.bad rect{fill:#4a1f24;stroke:var(--X)}#path .sig.bad text{fill:#ffb3aa}
@@ -85,6 +87,7 @@ select,#given select,#setup select{appearance:none;background:var(--up) var(--ar
 @supports (appearance:base-select){select,#given select,#setup select,::picker(select){appearance:base-select}select{display:inline-flex;align-items:center;white-space:nowrap;overflow:hidden}select::picker-icon{display:none}
 ::picker(select){background:var(--up);border:1px solid #4a3c80;border-radius:12px;padding:6px;margin-top:6px;box-shadow:0 20px 60px #000c;scrollbar-width:thin;scrollbar-color:#4a3c80 transparent}
 option{padding:8px 12px;border-radius:8px;min-height:0;gap:8px}option:hover,option:focus-visible{background:#3a2c6b;outline:0}option:checked{background:var(--deep);color:#fff}option::checkmark{display:none}optgroup{color:var(--dim);font-size:14px;font-weight:400;padding-top:6px}optgroup option{color:var(--ink);font-size:16px}}
+@media(max-width:560px){.top{flex-wrap:wrap;height:auto}.top h2{width:100%}.top #view{margin-left:0}#view button,#fwd{white-space:nowrap}}
 #guide{position:fixed;inset:0;z-index:20}#spot{position:absolute;border-radius:18px;box-shadow:0 0 0 2px var(--accent),0 0 0 200vmax #07050cb8;transition:all .25s}
 #gcard{position:absolute;width:min(370px,calc(100vw - 24px));background:var(--up);border:1px solid #4a3c80;border-radius:16px;padding:18px 20px 14px;box-shadow:0 20px 60px #000c;transition:top .25s,left .25s}#gcard h2{font-size:20px;margin-bottom:6px}#gcard>div{display:flex;gap:8px;align-items:center;margin-top:16px}#gcount{margin-right:auto;color:var(--dim)}#gnext{background:var(--deep);border-color:#9a80fa;color:#fff;font-weight:600}
 #late{position:fixed;inset:auto 0 0;padding:14px;text-align:center;background:var(--tint)}
@@ -94,6 +97,7 @@ option{padding:8px 12px;border-radius:8px;min-height:0;gap:8px}option:hover,opti
 @media(max-width:680px){.cols,#time .cols{grid-template-columns:minmax(0,1fr)}#given input{width:92px}header p{display:none}#logo{width:42px;height:42px}}
 @media(max-width:560px){.card{padding:14px}.band{padding:0 14px}#cpus small{display:none}#cpus button{min-height:80px;padding:10px;gap:6px;justify-items:center;text-align:center}#cpus b{font-size:14px}#cpus svg{width:44px;height:32px}#stats{grid-template-columns:repeat(2,minmax(0,1fr))}#play{width:64px}.ctl{flex-wrap:wrap}.ctl input{flex:1 1 100%;order:9}#now{margin-left:auto}#grid{padding:10px}button{padding:0 11px}#step{padding:0 22px}#grid button.whole{font-size:10px;letter-spacing:-.06em}#time table{font-size:13px}#time td,#time th{padding-right:6px}#time td:nth-child(4){width:30%}}
 @media(prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+@media(max-width:560px){.top{flex-wrap:wrap;gap:8px}#view button,#fwd{white-space:nowrap}#title{width:100%}#fwd span{flex:none}}
 </style></head><body>
 <header><svg id="logo" viewBox="0 0 32 32" aria-hidden="true"><rect x="6" y="7" width="11" height="5" rx="2" fill="#5b9dff"/><rect x="11" y="14" width="11" height="5" rx="2" fill="#ff7566"/><rect x="16" y="21" width="11" height="5" rx="2" fill="#3fd0b0"/></svg>
 <div><h1>RISC-V visual debugger</h1><p>Watch a CPU run your code, one clock cycle at a time</p></div>
@@ -128,7 +132,7 @@ option{padding:8px 12px;border-radius:8px;min-height:0;gap:8px}option:hover,opti
 <section id="output" class="card"><h2>Output</h2><pre id="out"></pre></section>
 </div>
 <section id="run" class="card" aria-label="Run">
-<div class="top"><h2 id="title">Timeline</h2><div id="view" class="seg" role="group" aria-label="View" hidden><button data-v="path">Datapath</button><button data-v="grid">Timeline</button></div><button id="fwd" role="switch"><span></span>Forwarding <b></b></button></div>
+<div class="top"><h2 id="title">Timeline</h2><div id="view" class="seg" role="group" aria-label="View"><button data-v="path">Datapath</button><button data-v="grid">Timeline</button></div><button id="fwd" role="switch"><span></span>Forwarding <b></b></button></div>
 <div id="path" hidden></div>
 <p id="tip" class="dim" hidden>Click a wire or a control signal to break it.</p>
 <div id="grid"></div>
@@ -175,7 +179,7 @@ option{padding:8px 12px;border-radius:8px;min-height:0;gap:8px}option:hover,opti
 // While a new version rolls out, the server can still send an old script with the new page, and browsers
 // would keep it. So check each script's fingerprint before running it, and ask again if it is an old one.
 {
-const SCRIPTS = { 'rv.js': 'b621acf59e', 'datapath.js': '7c9e58ad04', 'app.js': '71f2e9aae2' }; // filled in by "npm run stamp"
+const SCRIPTS = { 'rv.js': '79ec418ab4', 'datapath.js': 'e224ca8271', 'app.js': '45164498d6' }; // filled in by "npm run stamp"
 const add = set => document.body.append(Object.assign(document.createElement('script'), { async: false }, set));
 const print = async text => [...new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(text)))].map(b => b.toString(16).padStart(2, '0')).join('').slice(0, 10);
 async function get([name, want]) {

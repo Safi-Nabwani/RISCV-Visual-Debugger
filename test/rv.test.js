@@ -397,3 +397,25 @@ test('multi-cycle: a CPU that never writes IR stops with a clear reason', () => 
   assert.ok(r.cycles.length);
 });
 
+
+test('pipeline: every stage reports what it works with', () => {
+  const r = runPipeline(assemble('li t0, 3\naddi t1, t0, 4\nadd t2, t1, t0\nsw t2, 0(gp)\nlw t3, 0(gp)\nadd t4, t3, t3')), at = k => r.cycles[k - 1];
+  const X = at(5).parts.X; // add takes t1 from M and t0 from W
+  assert.deepEqual([X.viaA, X.viaB, X.x, X.y, X.out], ['M', 'W', 7, 3, 10]);
+  assert.deepEqual(at(4).next, { from: 'pc4', value: 16 });
+  const wait = r.cycles.findIndex(c => c.stall) + 1;
+  assert.equal(at(wait).next, null);
+  assert.equal(at(wait + 1).parts.X, null);
+  assert.equal(at(wait + 1).holes.X, 'bubble');
+  assert.equal(at(wait + 2).holes.M, 'bubble');
+});
+
+test('pipeline: a jump empties the stages behind it, one clock later', () => {
+  for (const [branchIn, lost] of [['D', ['D']], ['X', ['D', 'X']], ['M', ['D', 'M', 'X']]]) {
+    const r = runPipeline(assemble('beq x0, x0, on\nnop\nnop\nnop\nnop\non: li t0, 1'), { branchIn });
+    const k = r.cycles.findIndex(c => c.next?.from === 'jump');
+    assert.equal(r.cycles[k].next.value, 20);
+    assert.equal(r.cycles[k].lost.length, lost.length);
+    assert.deepEqual(Object.entries(r.cycles[k + 1].holes).filter(([, v]) => v === 'flush').map(([s]) => s).sort(), lost);
+  }
+});

@@ -161,7 +161,129 @@ ${temp(1192, 242, 78, 'MDR', on.has('mem_mdr'), 2)}`;
     }
     return { width: 1292, control: 1010, lines, fixed, signals, parts, lit, values, boxes };
   })();
-  const LAYOUTS = { single, multi };
+  // Five instructions at once, so every wire has the color of the stage that uses it. The settings decide which paths exist
+  const pipe = p => {
+    const D = p.branchIn === 'D', guess = p.predict !== 'not';
+    const lines = {
+      fw_ma: ['1000,275 1010,275 1010,128 626,128 626,212 640,212', 'P', 0, '626,212'], fw_mb: ['1000,275 1010,275 1010,128 626,128 626,296 640,296', 'P', 0, '626,212'],
+      fw_wa: ['1270,248 1290,248 1290,106 612,106 612,233 640,233', 'P', 0, '612,233'], fw_wb: ['1270,248 1290,248 1290,106 612,106 612,317 640,317', 'P', 0, '612,233'],
+    };
+    const fixed = {
+      pc_add: ['130,236 142,236 142,110 160,110', 'F', 0, '142,152'], pc_d: ['130,236 142,236 142,152 230,152', 'F', 0, '142,152'], pc_imem: ['130,236 160,236', 'F', 0, '142,236'], imem_d: ['218,260 230,260', 'F', 1], npc: ['60,236 80,236', 'F', 4],
+      pc4_pc: ['198,110 208,110 208,84 20,84 20,264 34,264', 'F', 2],
+      pc_x: ['310,152 520,152', 'D', 0], i_a: ['310,260 322,260 322,284 372,284', 'D', 0, '322,284'], i_b: ['310,260 322,260 322,316 372,316', 'D', 0, '322,316'], i_x: ['310,260 322,260 322,478 520,478', 'D', 0, '322,316'],
+      d_a: ['492,254 520,254', 'D', 2, D ? '508,254' : ''], d_b: ['492,338 520,338', 'D', 2, D ? '508,338' : ''],
+      rs1: ['600,254 640,254', 'X', 0], rs2: ['600,338 640,338', 'X', 0], a_a: ['664,232 684,232 684,210 790,210', 'X', 1, D ? '' : '684,232'], b_b: ['664,316 684,316 684,340 790,340', 'X', 1, '684,340'], b_m: ['664,316 684,316 684,412 920,412', 'X', 1, '684,340'],
+      pc_m: ['600,152 920,152', 'X', 0, '772,152'], pc_a: ['600,152 772,152 772,180 790,180', 'X', 0, '772,152'], i_imm: ['600,478 612,478 612,446 690,446', 'X', 0, '612,478'], i_m: ['600,478 920,478', 'X', 0, '612,478'], imm_b: ['758,446 776,446 776,378 790,378', 'X', 1],
+      a_alu: ['816,200 836,200', 'X', 2], b_alu: ['816,360 836,360', 'X', 2], out_m: ['894,275 920,275', 'X', 3],
+      pc_4: ['1000,152 1040,152', 'M', 0], m_addr: ['1000,275 1040,275', 'M', 0, '1010,275'], m_data: ['1000,412 1040,412', 'M', 0], m_read: ['1120,300 1150,300', 'M', 1], alu_wb: ['1000,275 1010,275 1010,226 1150,226', 'M', 0, '1010,226'], pc4_wb: ['1078,152 1134,152 1134,204 1150,204', 'M', 1], m_wb: ['1176,248 1190,248', 'M', 2], i_w: ['1000,478 1190,478', 'M', 0],
+      wb_d: ['1270,248 1290,248 1290,106 352,106 352,214 372,214', 'W', 0, '612,106'], i_d: ['1270,478 1306,478 1306,90 340,90 340,240 372,240', 'W', 0],
+    };
+    if (!D) Object.assign(fixed, { a_cmp: ['664,232 704,232', 'X', 1, '684,232'], b_cmp: ['664,316 704,316', 'X', 1, '684,316'] });
+    else Object.assign(fixed, { a_cmp: ['492,254 508,254 508,404 464,404', 'D', 2, '508,254'], b_cmp: ['492,338 500,338 500,420 464,420', 'D', 2, '500,338'], i_cmp: ['310,260 322,260 322,412 372,412', 'D', 0, '322,412'] });
+    fixed.jump = { D: ['464,436 514,436 514,70 28,70 28,208 34,208', 'D', 4], X: ['894,275 907,275 907,70 28,70 28,208 34,208', 'X', 4, '907,275'], M: ['1000,275 1010,275 1010,70 28,70 28,208 34,208', 'M', 2, '1010,128'] }[p.branchIn];
+    if (guess) Object.assign(fixed, { pc_g: ['130,236 142,236 142,334 156,334', 'F', 0, '142,236'], guess: ['216,334 224,334 224,368 12,368 12,236 34,236', 'F', 2] });
+    const signals = {
+      PCSel: ['47,520 47,278', 47, 'F'], Stall: ['105,520 105,280', 105, 'D'], Flush: ['270,520 270,284', 270, p.branchIn], RegWEn: ['480,520 480,370', 480, 'W'],
+      FwdB: ['652,520 652,350', 640, 'X'], FwdA: ['672,520 672,274 652,274 652,266', 686, 'X'], ImmSel: ['724,520 724,471', 736, 'X'], BSel: ['803,520 803,392', 788, 'X'], ASel: ['826,520 826,246 803,246 803,234', 832, 'X'], ALUSel: ['866,520 866,376', 884, 'X'],
+      MemRW: ['1080,520 1080,444', 1080, 'M'], WBSel: ['1163,520 1163,312', 1163, 'M'],
+    };
+    const reads = (i, second) => i.uses.includes(second ? i.rs2 : i.rs1) && (!second || 'RSBE'.includes(i.fmt));
+    function lit({ parts: { F: f, D: d, X: x, M: m, W: w }, next, stall }) {
+      const on = new Set(), add = (...ids) => ids.forEach(id => on.add(id)), pc = i => 'BJ'.includes(i.fmt) || i.op === 'auipc' || i.op === 'jalr', jumps = i => 'BJ'.includes(i.fmt) || i.op === 'jalr';
+      if (f) add('pc_imem', 'pc_add');
+      if (f && !stall) add('imem_d', 'pc_d');
+      if (f && guess) add('pc_g');
+      if (next && next.from !== 'stop') add('npc', { jump: 'jump', guess: 'guess', pc4: 'pc4_pc' }[next.from]);
+      if (d) {
+        if (reads(d.inst)) add('i_a');
+        if (reads(d.inst, true)) add('i_b');
+        if (!stall) {
+          add('i_x');
+          if (pc(d.inst)) add('pc_x');
+          if (reads(d.inst)) add('d_a');
+          if (reads(d.inst, true)) add('d_b');
+          if (D && jumps(d.inst)) { add('i_cmp'); if (reads(d.inst)) add('a_cmp'); if (reads(d.inst, true)) add('b_cmp'); }
+        }
+      }
+      if (x && x.done) {
+        const i = x.inst, g = x.signals;
+        if (reads(i)) add({ Reg: 'rs1', M: 'fw_ma', W: 'fw_wa' }[x.viaA]);
+        if (reads(i, true)) add({ Reg: 'rs2', M: 'fw_mb', W: 'fw_wb' }[x.viaB]);
+        add('i_m');
+        if (i.fmt !== 'E') {
+          if (i.op !== 'lui') add('a_alu', g.ASel === 'PC' ? 'pc_a' : 'a_a');
+          add('b_alu', 'out_m', i.fmt === 'R' ? 'b_b' : 'imm_b');
+          if (i.fmt !== 'R') add('i_imm');
+          if (i.fmt === 'B' && !D) add('a_cmp', 'b_cmp');
+          if (i.fmt === 'S') add('b_m');
+          if (i.fmt === 'J' || i.op === 'jalr') add('pc_m');
+        }
+      }
+      if (m) {
+        const i = m.inst, { MemRW, WBSel } = m.signals;
+        add('i_w');
+        if (MemRW === 'Write') add('m_addr', 'm_data');
+        if (WBSel === 'Mem') add('m_addr', 'm_read');
+        if (i.writes) add('m_wb', ...(WBSel === 'Mem' ? [] : WBSel === 'ALU' ? ['alu_wb'] : ['pc_4', 'pc4_wb']));
+      }
+      if (w && w.inst.writes) add('wb_d', 'i_d');
+      return on;
+    }
+    function values({ c, on, pill }) {
+      const { X: x, M: m, W: w } = c.parts;
+      if (on.has('jump')) pill(D ? 440 : 790, 70, c.next.value, p.branchIn, { D: 4, X: 4, M: 2 }[p.branchIn]);
+      if (on.has('pc4_pc')) pill(112, 84, c.next.value, 'F', 2);
+      if (on.has('guess')) pill(112, 368, c.next.value, 'F', 2);
+      if (on.has('fw_ma') || on.has('fw_mb')) pill(860, 128, m.alu, 'P', 0);
+      if (on.has('fw_wa') || on.has('fw_wb')) pill(740, 106, w.wb, 'P', 0);
+      if (on.has('wb_d')) pill(440, 106, w.wb, 'W', 0);
+      if (on.has('out_m')) pill(893, 312, x.out, 'X', 3);
+      if (on.has('m_read')) pill(1138, 332, m.read, 'M', 1);
+    }
+    function boxes({ c, on, num, box, mux, hold }) {
+      const { F: f, D: d, X: x, M: m, W: w } = c.parts, lost = new Set(Object.entries(c.slots).filter(([, id]) => c.lost.includes(id)).map(([k]) => k));
+      const name = { F: 'fetch', D: 'decode', X: 'execute', M: 'memory', W: 'write back' };
+      const edge = { F: [6, 270], D: [270, 560], X: [560, 960], M: [960, 1230], W: [1230, 1374] };
+      const columns = Object.entries(edge).map(([k, [a, b]]) => {
+        const part = c.parts[k], room = Math.floor((b - a - 24) / 8), hole = !part && c.holes[k], text = part ? part.inst.shown : hole === 'bubble' ? 'bubble' : hole === 'flush' ? 'nop' : 'empty';
+        const state = lost.has(k) ? 'thrown away' : c.stall && (k === 'F' || k === 'D') && part ? 'waits' : '';
+        return `<g class="stage ${k}${part ? '' : ' none'}"><rect x="${a + 2}" y="6" width="${b - a - 4}" height="504" rx="10" class="band"/><text x="${a + 14}" y="27" class="where"><tspan class="k">${k}</tspan> ${name[k]}${state ? `<tspan class="state ${state === 'waits' ? 'wait' : 'lost'}" dx="10">${state}</tspan>` : ''}</text><text x="${a + 14}" y="50" class="who${state === 'thrown away' ? ' dropped' : ''}">${esc(text.length > room ? text.slice(0, room - 1) + '…' : text)}</text></g>`;
+      }).join('');
+      const pin = (px, y, label, id, reg, r) => `<text x="${px}" y="${y}" class="pin${r ? ' r' : ''}">${label}${id && on.has(id) ? ` <tspan class="reg">${ABI[reg]}</tspan>` : ''}</text>`;
+      const held = c.stall, uses = (part, second) => part && reads(part.inst, second);
+      const cmp = (part, a, b) => { const t = part && part.inst.fmt === 'B' ? `${num(a)} ? ${num(b)}` : ''; return t && t.length < 9 ? `<tspan class="v">${esc(t)}</tspan>` : 'comp.'; };
+      return `${columns}
+${mux(34, 190, 92, [[208, 1], [264, 0]])}${box(80, 196, 50, 80, 'PC', `F ${held && f ? 'held' : ''}`)}<text x="105" y="250" class="v">${f ? f.inst.addr : '–'}</text>
+<path d="M160 92L198 100V120L160 128z" class="box"/><text x="179" y="115" class="title">+4</text>${box(160, 204, 58, 86, 'IMEM', 'F')}
+${guess ? box(156, 314, 60, 40, 'Guess', 'F', 25) : ''}
+${hold(230, 132, 'pcD', d && d.inst.addr, 'D', held)}${hold(230, 240, 'instD', null, 'D', held && d)}
+${box(372, 176, 120, 190, 'Registers', '', 20)}${pin(379, 219, 'DataD')}${pin(379, 245, 'AddrD', 'i_d', w && w.inst.rd)}${pin(379, 289, 'AddrA', 'i_a', d && d.inst.rs1)}${pin(379, 321, 'AddrB', 'i_b', d && d.inst.rs2)}${pin(486, 259, 'DataA', '', 0, 1)}${pin(486, 343, 'DataB', '', 0, 1)}
+${D ? `<path d="M372 384H464V450H372z" class="box"/><text x="418" y="408" class="title">Branch</text><text x="418" y="430" class="title">target</text>` : ''}
+${hold(520, 132, 'pcX', x && x.inst.addr, 'X')}${hold(520, 234, 'rs1X', uses(x) ? x.A : null, 'X', false, uses(x) && x.viaA !== 'Reg')}${hold(520, 318, 'rs2X', uses(x, true) ? x.B : null, 'X', false, uses(x, true) && x.viaB !== 'Reg')}${hold(520, 458, 'instX', null, 'X')}
+${mux(640, 194, 78, [])}${mux(640, 278, 78, [])}
+${D ? '' : `<path d="M704 220L766 228V320L704 328z" class="box"/><text x="735" y="268" class="title">Branch</text><text x="735" y="290" class="title">${cmp(x, x?.x, x?.y)}</text>`}
+<path d="M690 422L758 430V462L690 470z" class="box"/><text x="724" y="${on.has('imm_b') ? 443 : 451}" class="title">Imm</text>${on.has('imm_b') ? `<text x="724" y="460" class="v${num(x.imm).length > 7 ? ' tiny' : ''}">${num(x.imm)}</text>` : ''}
+${mux(790, 158, 80, [])}${mux(790, 318, 80, [])}
+<path d="M836 168L894 214V336L836 382V296L853 275L836 254z" class="box"/><text x="872" y="272" class="title">ALU</text>
+${hold(920, 132, 'pcM', m && m.inst.addr, 'M')}${hold(920, 255, 'aluM', m && m.inst.fmt !== 'E' ? m.alu : null, 'M')}${hold(920, 392, 'rs2M', m && m.inst.fmt === 'S' ? m.b : null, 'M')}${hold(920, 458, 'instM', null, 'M')}
+<path d="M1040 134L1078 142V162L1040 170z" class="box"/><text x="1059" y="157" class="title">+4</text>
+${box(1040, 242, 80, 198, 'DMEM', '', 20)}${pin(1046, 280, 'Addr')}${pin(1114, 305, 'DataR', '', 0, 1)}${pin(1046, 417, 'DataW')}
+${mux(1150, 186, 130, [])}${hold(1190, 228, 'wbW', w && w.wb, 'W')}${hold(1190, 458, 'instW', null, 'W')}`;
+    }
+    const gone = new Set([...(p.MX ? [] : ['fw_ma', 'fw_mb']), ...(p.WX ? [] : ['fw_wa', 'fw_wb'])]);
+    return { width: 1380, height: 584, control: 1300, lines, fixed, signals, parts: {}, lit, values, boxes, gone, from: { fw_ma: '1010,226', fw_mb: '1010,226', fw_wa: '612,106', fw_wb: '612,106' }, names: { fw_ma: 'M to X', fw_mb: 'M to X', fw_wa: 'W to X', fw_wb: 'W to X' } };
+  };
+  const LAYOUTS = { single: () => single, multi: () => multi, pipe };
+
+  // What the control unit sends to each stage. An empty stage gets nothing
+  function pipeSignals({ parts: { X: x, M: m, W: w }, next, stall, lost }) {
+    const g = x?.done ? x.signals : {}, used = (second) => x?.done && x.inst.uses.includes(second ? x.inst.rs2 : x.inst.rs1) && (!second || 'RSBE'.includes(x.inst.fmt));
+    return {
+      PCSel: next ? { jump: 'jump', pc4: '+4', guess: 'guess', stop: '' }[next.from] : '', Stall: stall ? '1' : '0', Flush: lost.length ? '1' : '0', RegWEn: w ? w.signals.RegWEn : '',
+      FwdA: used() ? x.viaA : '', FwdB: used(true) ? x.viaB : '', ImmSel: g.ImmSel, BSel: g.BSel, ASel: g.ASel, ALUSel: g.ALUSel, MemRW: m?.signals.MemRW, WBSel: m?.signals.WBSel,
+    };
+  }
 
   // ---- Shared drawing ----
   // Splits a wire at its fork: [shared part, own part]
@@ -184,8 +306,8 @@ ${temp(1192, 242, 78, 'MDR', on.has('mem_mdr'), 2)}`;
     return x < x0 ? `M${x} ${y}l9 -5v10z` : x > x0 ? `M${x} ${y}l-9 -5v10z` : y > y0 ? `M${x} ${y}l-5 -9h10z` : `M${x} ${y}l-5 9h10z`;
   }
 
-  return function draw(cpu, c, { num, fault = '', was = null }) {
-    const { width, control, lines, fixed, signals, parts, lit, values, boxes } = LAYOUTS[cpu], names = BREAK[cpu].wires;
+  return function draw(cpu, c, { num, fault = '', was = null, options }) {
+    const { width, height = 556, control, lines, fixed, signals, parts, lit, values, boxes, gone = new Set(), from = {}, names = BREAK[cpu].wires } = LAYOUTS[cpu](options), bar = height - 64;
     const on = lit(c), i = c.inst, shown = new Set(), all = { ...fixed, ...lines }, only = cpu === 'multi' ? STATES[c.state][0] : '';
     const cut = fault.startsWith('cut:') ? fault.slice(4) : '', [, stuck] = fault.startsWith('sig:') ? fault.split(':') : [], part = parts[fault];
     // When a click changes something, the first new wire starts right away
@@ -193,8 +315,11 @@ ${temp(1192, 242, 78, 'MDR', on.has('mem_mdr'), 2)}`;
     const late = (key, t) => { shown.add(key); return was?.has(key) ? 'still"' : `" style="--t:${(Math.max(0, t - start) * .2).toFixed(2)}s"`; };
     let dim = '', bright = '', pills = '', hits = '', sig = '';
     for (const [id, [p, own, t]] of Object.entries(all)) {
-      const stage = only || own, live = on.has(id) && id !== cut, [shared, rest] = split(all[id]);
+      const stage = only || own, live = on.has(id) && id !== cut, [shared, rest] = split(all[id]), way = from[id] && split([p, '', 0, from[id]])[1];
+      if (names[id]) hits += `<path d="${path(way || rest)}" data-w="${id}"><title>${esc(cpu === 'pipe' ? `${names[id]} forwarding path: click to ${gone.has(id) ? 'add it back' : 'remove it'}` : names[id])}</title></path>`;
+      if (gone.has(id)) { dim += `<path d="${path(way)}" class="off"/>`; continue; }
       dim += `<path d="${path(p)}"/>`;
+      if (way) dim += `<path d="${path(way)}" class="way"/>`;
       if (live) bright += `<g class="live ${stage} ${late(id, t)}><path d="${path(p)}" pathLength="1" class="run"/><path d="${head(p)}" class="tip"/></g>`;
       else if (id !== cut) dim += `<path d="${head(p)}" class="tip"/>`;
       if (id === cut) {
@@ -203,13 +328,12 @@ ${temp(1192, 242, 78, 'MDR', on.has('mem_mdr'), 2)}`;
         if (on.has(id) && shared) bright += `<g class="live ${stage} ${late('to ' + id, t)}><path d="${path(shared)}" pathLength="1" class="run"/></g>`;
         bright += `<path d="${path(rest)}" class="cut"/><path d="M${x - 7} ${y - 7}l14 14M${x + 7} ${y - 7}l-14 14" class="cross"/>`;
       }
-      if (names[id]) hits += `<path d="${path(rest)}" data-w="${id}"><title>${esc(names[id])}</title></path>`;
     }
-    const sent = fault && c.real ? c.real : c.signals; // a broken CPU shows what is really sent
-    for (const [name, [p, x]] of Object.entries(signals)) {
+    const sent = cpu === 'pipe' ? pipeSignals(c) : fault && c.real ? c.real : c.signals; // a broken CPU shows what is really sent
+    for (const [name, [p, x, own = '']] of Object.entries(signals)) {
       const v = sent[name] ?? '', idle = v === '*' || v === '', bad = name === stuck, wide = Math.max(38, name.length * 8 + 4);
       dim += `<path d="${path(p)}" class="s${idle ? '' : ' on'}${bad ? ' bad' : ''}"/><path d="${head(p)}" class="s tip${idle ? '' : ' on'}${bad ? ' bad' : ''}"/>`;
-      sig += `<g data-s="${name}" class="sig${idle ? ' idle' : ''}${bad ? ' bad' : ''}"><rect x="${x - wide / 2}" y="496" width="${wide}" height="48" rx="7"/><text x="${x}" y="515">${name}</text><text x="${x}" y="536" class="v">${esc(idle ? (cpu === 'multi' ? '–' : '*') : v)}</text><title>${name}: click to make it stick</title></g>`;
+      sig += `<g${cpu === 'pipe' ? '' : ` data-s="${name}"`} class="sig ${own}${idle ? ' idle' : ''}${bad ? ' bad' : ''}"><rect x="${x - wide / 2}" y="${bar + 4}" width="${wide}" height="48" rx="7"/><text x="${x}" y="${bar + 23}">${name}</text><text x="${x}" y="${bar + 44}" class="v">${esc(idle ? (cpu === 'multi' || v === '' ? '–' : '*') : v)}</text>${cpu === 'pipe' ? '' : `<title>${name}: click to make it stick</title>`}</g>`;
     }
     const text = v => typeof v === 'string' ? v : num(v);
     const pill = (x, y, v, own, t) => {
@@ -227,15 +351,18 @@ ${temp(1192, 242, 78, 'MDR', on.has('mem_mdr'), 2)}`;
       return `<text x="${x}" y="${y}" class="${cls}${a.length > 8 && cls === 'v' ? ' long' : ''} gone ${when}>${esc(a)}</text><text x="${x}" y="${y}" class="${cls}${small} come ${when}>${esc(b)}</text>`;
     };
     const temp = (x, y, w, name, wrote, t, cls = '') => `<rect x="${x}" y="${y}" width="${w}" height="40" rx="7" class="box temp ${cls} ${wrote ? 'wrote' : ''} ${only}"/><text x="${x + w / 2}" y="${y + 15}" class="name">${name}</text>${change(x + w / 2, y + 33, name, c.before[name], c.temps[name], wrote, t)}`;
-    const kit = { c, on, has: id => on.has(id) && id !== cut, num, pill, field, box, mux, change, temp, hurt: name => part === name ? 'hurt' : '' };
+    // A register between two stages. It holds the same value for the whole cycle
+    const hold = (x, y, name, v, own, held, stale) => `<rect x="${x}" y="${y}" width="80" height="40" rx="7" class="box temp ${own}${c.parts[own] ? ' full' : ''}${held ? ' held' : ''}"/><text x="${x + 40}" y="${y + (v === null || v === undefined ? 25 : 15)}" class="name">${name}</text>${v === null || v === undefined ? '' : `<text x="${x + 40}" y="${y + 33}" class="v${text(v).length > 8 ? ' long' : ''}${stale ? ' stale' : ''}">${esc(text(v))}</text>`}`;
+    const kit = { c, hold, on, has: id => on.has(id) && id !== cut, num, pill, field, box, mux, change, temp, hurt: name => part === name ? 'hurt' : '' };
     const drawn = boxes(kit);
     values(kit);
-    const nodes = [...new Set(Object.values(lines).map(l => l[3]).filter(Boolean))].map(q => { const [x, y] = q.split(','); return `<circle cx="${x}" cy="${y}" r="4"/>`; }).join('');
-    const label = `Datapath for ${i.shown}. ` + [...on].filter(id => names[id]).map(id => names[id]).join(', ') + '.';
-    const svg = `<svg viewBox="0 0 ${width} 556" role="img" aria-label="${esc(label)}">
-<g class="dim">${dim}</g><g class="nodes">${nodes}</g><g>${bright}</g>
-${drawn}
-<rect x="24" y="492" width="${width - 40}" height="56" rx="10" class="box ctl"/><text x="${control}" y="525" class="title">Control</text>${sig}
+    const nodes = [...new Set(Object.values(cpu === 'pipe' ? Object.fromEntries(Object.entries(all).filter(([id]) => !gone.has(id))) : lines).map(l => l[3]).filter(Boolean))].map(q => { const [x, y] = q.split(','); return `<circle cx="${x}" cy="${y}" r="4"/>`; }).join('');
+    const label = cpu === 'pipe' ? 'Pipeline datapath. ' + Object.entries(c.parts).map(([k, v]) => `${k}: ${v ? v.inst.shown : 'empty'}`).join(', ') + '.' : `Datapath for ${i.shown}. ` + [...on].filter(id => names[id]).map(id => names[id]).join(', ') + '.';
+    const cutAt = cpu === 'pipe' ? drawn.indexOf('\n') : 0, back = drawn.slice(0, cutAt), front = drawn.slice(cutAt); // the stage columns go behind the wires
+    const svg = `<svg viewBox="0 0 ${width} ${height}" class="${cpu}" role="img" aria-label="${esc(label)}">
+${back}<g class="dim">${dim}</g><g class="nodes">${nodes}</g><g>${bright}</g>
+${front}
+<rect x="24" y="${bar}" width="${width - 40}" height="56" rx="10" class="box ctl"/><text x="${control}" y="${bar + 33}" class="title">Control</text>${sig}
 ${pills}<g class="hits">${hits}</g></svg>`;
     return { svg, shown };
   };

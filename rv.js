@@ -685,6 +685,7 @@ function runPipeline(prog, options) {
   let stalls = 0, flushed = 0, retired = 0, jumps = 0;
   let future = p.predict === 'right' ? runSingle(prog).cycles : null; // a perfect predictor knows the path
   const short = r => r.inst.shown.split(' ')[0];
+  let holes = {}; // why a stage has no instruction: a 'bubble' from waiting, or one that was 'flushed'
 
   while (true) {
     if (!F && !stopped && prog.insts[pc / 4] && pc < prog.end) {
@@ -698,12 +699,17 @@ function runPipeline(prog, options) {
     if (!F && !D && !X && !M && !W) break;
     if (retired >= LIMIT) { error = ENDLESS; break; }
     const c = cycles.length + 1;
-    const now = { slots: {}, notes: [], reg: null, mem: null, out: null };
+    // parts: what each stage has and makes in this cycle. next: what goes into the PC, and from where
+    const now = { slots: {}, notes: [], reg: null, mem: null, out: null, parts: {}, holes, next: null, stall: false, lost: [] };
     for (const [stage, row] of Object.entries({ F, D, X, M, W })) {
       now.slots[stage] = row ? row.id : null;
+      now.parts[stage] = row ? { inst: row.inst, signals: row.inst && stage !== 'F' && stage !== 'D' ? signals(row.inst, stage === 'X' ? {} : row.x) : null } : null;
       if (row) row.cells[c] = stage;
     }
     cycles.push(now);
+    if (M) Object.assign(now.parts.M, { alu: M.x.alu, b: M.x.b });
+    if (W) now.parts.W.wb = W.inst.writes ? W.x.wb : null;
+    if (X) Object.assign(now.parts.X, { A: X.a, B: X.b, viaA: 'Reg', viaB: 'Reg', done: false });
     const note = (type, row, text, more) => now.notes.push({ type, row: row.id, text, ...more });
 
     let target = null, by = null, stall = false;
@@ -719,21 +725,23 @@ function runPipeline(prog, options) {
       if (W) retired++;
       if (p.WD) save(); // the register file is written in the first half of the cycle
       // M: data memory
-      if (M && isLoad(M.inst)) M.x.wb = mem.load(M.inst, M.x.alu);
+      if (M && isLoad(M.inst)) M.x.wb = now.parts.M.read = mem.load(M.inst, M.x.alu);
       if (M && isStore(M.inst)) now.mem = mem.store(M.inst, M.x.alu, M.x.b);
       if (p.branchIn === 'M' && M) decide(M);
       // X: forward, compute, decide branches. Skipped if a jump in M is about to throw it away
       if (X && target === null) {
         const operand = (reg, read, second) => {
           if (!reg || !X.inst.uses.includes(reg)) return read;
-          const use = useOf(X.inst, second, p), which = second ? 'b' : 'a';
+          const use = useOf(X.inst, second, p), which = second ? 'b' : 'a', via = second ? 'viaB' : 'viaA';
           if (arrives(1, use, false, p) && M && M.inst.writes === reg) {
+            now.parts.X[via] = 'M';
             if (isLoad(M.inst)) return M.x.alu; // too early: this is still the address
             note('forward', X, `${short(X)} takes ${ABI[reg]} straight from ${short(M)}, which just computed it. It isn't in the register file yet.`,
               { from: M.id, path: 'EX/MEM', rule: `1${which}`, reg });
             return M.x.wb;
           }
           if (arrives(2, use, false, p) && W && W.inst.writes === reg && !(M && M.inst.writes === reg)) {
+            now.parts.X[via] = 'W';
             note('forward', X, `${short(X)} takes ${ABI[reg]} from ${short(W)}, which is only now writing it back. ${short(X)} read its registers a cycle too early.`,
               { from: W.id, path: 'MEM/WB', rule: `2${which}`, reg });
             return W.x.wb;
@@ -744,6 +752,8 @@ function runPipeline(prog, options) {
         X.b = 'RSBE'.includes(X.inst.fmt) ? operand(X.inst.rs2, X.b, true) : X.b;
         X.x = execute(X.inst, X.a, X.b, mem);
         now.out = X.x.out;
+        const i = X.inst;
+        Object.assign(now.parts.X, { done: true, signals: signals(i, X.x), x: X.a, y: X.b, imm: 'RE'.includes(i.fmt) ? null : i.fmt === 'U' ? i.imm << 12 : i.imm, out: i.fmt === 'E' ? null : X.x.alu });
         if (X.x.stop) { stopped = true; by = X; target = prog.end; }
         if (p.branchIn === 'X') decide(X);
       }
@@ -777,12 +787,20 @@ function runPipeline(prog, options) {
       if (!p.WD) save();
     } catch (e) { error = e.message; break; }
 
+    if (M) now.parts.M.wb = M.inst.writes ? M.x.wb : null;
     // Clock edge: everyone moves on
     const early = by !== null && by === D, late = by !== null && by === M;
+    now.stall = stall;
+    now.next = target !== null ? { from: by.x.stop ? 'stop' : 'jump', value: target } : stall || !F ? null : { from: F.guess === null ? 'pc4' : 'guess', value: pc };
+    holes = { W: holes.M, M: holes.X };
     W = M;
     M = X;
     if (target !== null) {
       const lost = [late && M, !early && D, F].filter(Boolean); // M is the instruction that was in X
+      now.lost = lost.map(r => r.id);
+      if (late && M) holes.M = 'flush';
+      if (!early && D) holes.X = 'flush';
+      if (F) holes.D = 'flush';
       for (const row of lost) {
         row.killedAt = c + 1; row.cells[c + 1] = 'x'; flushed++;
         stalls -= row.stalls || 0; // it waited, but the jump's lost cycles already cover that
@@ -797,7 +815,7 @@ function runPipeline(prog, options) {
       D = F = null;
       pc = target;
       future = null; // only wrong values can send a perfect predictor off its path
-    } else if (stall) X = null;
+    } else if (stall) { X = null; holes.X = 'bubble'; }
     else { X = D; D = F; F = null; }
   }
   return { cycles, rows, regs, mem, error, stats: { cycles: cycles.length, instructions: retired, stalls, flushed, jumps } };

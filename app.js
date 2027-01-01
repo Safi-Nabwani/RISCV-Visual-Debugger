@@ -119,7 +119,7 @@ const GIVEN = { mem: 200, read: 100, alu: 200, write: 100, unit: 'ps' };
 const COURSE = pipeline(); // the pipeline as the lecture builds it
 const PRESETS = { course: {}, nounit: { wait: 'none' }, nofwd: { forwarding: false }, bare: { forwarding: false, wait: 'none' } };
 
-let s = { src: EXAMPLES[0][2], cpu: 'pipe', pl: { ...COURSE }, faults: { single: '', multi: '' }, view: 'path', at: 4, hex: false, all: false, more: false, why: false, given: { ...GIVEN } };
+let s = { src: EXAMPLES[0][2], cpu: 'pipe', pl: { ...COURSE }, faults: { single: '', multi: '' }, view: { single: 'path', multi: 'path', pipe: 'grid' }, at: 4, hex: false, all: false, more: false, why: false, given: { ...GIVEN } };
 let ended = false;
 let pick = null; // the stage the reader chose to look inside, until the clock moves
 let prog = null, one = null, sick = null, multi = null, sickMulti = null, pipe = null, need = null, before = null, timer = null, wait = null;
@@ -343,24 +343,24 @@ function mistake({ inst, should: good, did }) {
 }
 let pictured = {}; // the cycle that the datapath shows, and what is lit in it
 function drawPath() {
-  const here = s.cpu !== 'pipe', path = here && s.view === 'path';
-  $('view').hidden = !here;
-  for (const b of $('view').children) b.setAttribute('aria-pressed', b.dataset.v === s.view);
+  const here = s.cpu !== 'pipe', path = s.view[s.cpu] === 'path';
+  for (const b of $('view').children) b.setAttribute('aria-pressed', b.dataset.v === s.view[s.cpu]);
   $('title').textContent = path ? 'Datapath' : 'Timeline';
   $('path').hidden = !path;
   $('tip').hidden = !path || !!fault(); // the fault takes its place, so nothing jumps
+  $('tip').textContent = here ? 'Click a wire or a control signal to break it.' : 'Click a purple forwarding path to remove it, or to add it back.';
   $('grid').hidden = path;
   $('hurt').hidden = !(here && fault());
   $('break').hidden = !here;
   $('break').open = s.broken;
-  if (!here) return;
-  $('hurt').firstElementChild.innerHTML = `<b>Broken CPU.</b> ${esc(faultName(fault() || 'nosign'))}.`;
   if (path) {
     const scene = [s.cpu, s.at, s.src].join('|');
-    const { svg, shown } = drawDatapath(s.cpu, run().cycles[s.at - 1], { num, fault: fault(), was: scene === pictured.scene ? pictured.shown : null });
+    const { svg, shown } = drawDatapath(s.cpu, run().cycles[s.at - 1], { num, fault: fault(), options: s.pl, was: scene === pictured.scene ? pictured.shown : null });
     $('path').innerHTML = svg;
     pictured = { scene, shown };
   }
+  if (!here) return;
+  $('hurt').firstElementChild.innerHTML = `<b>Broken CPU.</b> ${esc(faultName(fault() || 'nosign'))}.`;
   drawBroken();
 }
 let known = null;
@@ -593,7 +593,7 @@ $('example').onchange = e => {
   pick = null;
   before = null;
   if (ex[4]?.wait) s.cpu = 'pipe'; // counting NOPs only makes sense there
-  if (ex[5]) Object.assign(s, { cpu: 'single', view: 'path' });
+  if (ex[5]) { s.cpu = 'single'; s.view.single = 'path'; }
   if (ex[3]) $('time').open = true;
   s.faults = { single: ex[5] || '', multi: '' };
   Object.assign(s, { given: { ...(ex[3] || GIVEN) }, pl: ex[4] ? { ...COURSE, ...ex[4] } : { ...s.pl, wait: 'all', branchIn: 'X' }, src: ex[2], at: s.cpu === 'pipe' ? ex[1] : 1 });
@@ -640,9 +640,10 @@ $('fault').onchange = e => setFault(e.target.value);
 $('repair').onclick = () => setFault('');
 $('what').onclick = () => { s.broken = $('break').open = true; drawBroken(); $('break').scrollIntoView({ block: 'start', behavior: 'smooth' }); };
 $('break').ontoggle = () => { s.broken = $('break').open; if (s.cpu !== 'pipe' && prog) drawBroken(); store(); };
-$('view').onclick = e => { const v = e.target.dataset.v; if (v) { stop(); s.view = v; draw(); store(); } };
+$('view').onclick = e => { const v = e.target.dataset.v; if (v) { stop(); s.view[s.cpu] = v; draw(); store(); } };
 $('path').onclick = e => {
   const { w } = e.target.dataset, sig = e.target.closest('[data-s]')?.dataset.s;
+  if (w && s.cpu === 'pipe') { const way = w.startsWith('fw_m') ? 'MX' : 'WX'; return setPipe({ [way]: !s.pl[way] }); }
   if (w) return setFault(fault() === 'cut:' + w ? '' : 'cut:' + w);
   if (!sig) return;
   // Each click goes to the next value, and after the last one the signal works again
@@ -664,7 +665,7 @@ $('play').onclick = () => {
   if (s.at === total()) go(1);
   $('play').textContent = 'Pause';
   // The datapath needs time to show the whole trip of an instruction
-  timer = setInterval(() => go(s.at + 1), s.cpu !== 'pipe' && s.view === 'path' ? { single: 2400, multi: 1800 }[s.cpu] : 800);
+  timer = setInterval(() => go(s.at + 1), s.view[s.cpu] === 'path' ? { single: 2400, multi: 1800, pipe: 1800 }[s.cpu] : 800);
 };
 $('grid').onclick = e => { const c = e.target.closest('[data-c]'); if (c) { stop(); go(Number(c.dataset.c), NAMES[c.dataset.k] ? c.dataset.k : null); } };
 addEventListener('keydown', e => {
@@ -736,8 +737,9 @@ function start(old) {
   if (!saved) try { saved = JSON.parse(localStorage.getItem('riscv-debugger')); } catch { /* start fresh */ }
   if (saved && typeof saved.src === 'string') s = { ...s, ...saved, given: { ...GIVEN, ...saved.given }, pl: { ...pipeline({ forwarding: saved.fwd !== false }), ...saved.pl }, at: Number(saved.at) || 1 };
   if (!['single', 'multi', 'pipe'].includes(s.cpu)) s.cpu = 'pipe';
-  if (s.view !== 'grid') s.view = 'path';
   s.faults = { single: saved?.fault || '', multi: '', ...saved?.faults };
+  const view = saved?.view, both = typeof view === 'string' ? { single: view, multi: view } : view;
+  s.view = Object.fromEntries(['single', 'multi', 'pipe'].map(k => [k, ['path', 'grid'].includes(both?.[k]) ? both[k] : k === 'pipe' ? 'grid' : 'path']));
   delete s.fault;
   for (const k in s.faults) try { if (!Object.keys(BREAK[k].faults).includes(s.faults[k]) && !s.faults[k].includes(':')) s.faults[k] = ''; } catch { s.faults = { single: '', multi: '' }; }
   $('src').value = s.src;
