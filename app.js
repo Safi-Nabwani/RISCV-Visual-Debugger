@@ -622,6 +622,7 @@ function draw() {
     s.at = Math.min(s.at, total());
     $('cycle').max = total();
     $('cycle').value = s.at;
+    $('cycle').style.setProperty('--p', `${total() > 1 ? (s.at - 1) / (total() - 1) * 100 : 100}%`);
     $('now').textContent = `Cycle ${s.at} of ${total()}`;
     if (s.at === total() && !ended) $('time').open = true; // once per run, so it can be closed
     ended = s.at === total();

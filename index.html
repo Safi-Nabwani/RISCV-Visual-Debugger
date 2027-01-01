@@ -97,6 +97,11 @@ option{padding:8px 12px;border-radius:8px;min-height:0;gap:8px}option:hover,opti
 @media(max-width:680px){.cols,#time .cols{grid-template-columns:minmax(0,1fr)}.given input{width:92px}header p{display:none}#logo{width:42px;height:42px}}
 @media(max-width:560px){.card{padding:14px}.band{padding:0 14px}#cpus small{display:none}#cpus button{min-height:80px;padding:10px;gap:6px;justify-items:center;text-align:center}#cpus b{font-size:14px}#cpus svg{width:44px;height:32px}#stats{grid-template-columns:repeat(2,minmax(0,1fr))}#play{width:64px}.ctl{flex-wrap:wrap}.ctl input{flex:1 1 100%;order:9}#now{margin-left:auto}#grid{padding:10px}button{padding:0 11px}#step{padding:0 22px}#grid button.whole{font-size:10px;letter-spacing:-.06em}#time table{font-size:13px}#time td,#time th{padding-right:6px}#time td:nth-child(4){width:30%}}
 @media(prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+/* The cycle slider, filled up to the current cycle */
+input[type=range]{appearance:none;height:28px;background:none;cursor:pointer;--fill:linear-gradient(90deg,var(--accent) var(--p,0%),#39334f var(--p,0%))}
+input[type=range]::-webkit-slider-runnable-track{height:6px;border-radius:3px;background:var(--fill)}input[type=range]::-moz-range-track{height:6px;border-radius:3px;background:var(--fill)}
+input[type=range]::-webkit-slider-thumb{appearance:none;width:18px;height:18px;margin-top:-6px;border:3px solid #14121d;border-radius:50%;background:var(--accent);box-shadow:0 0 0 1.5px var(--accent)}input[type=range]::-moz-range-thumb{width:12px;height:12px;border:3px solid #14121d;border-radius:50%;background:var(--accent);box-shadow:0 0 0 1.5px var(--accent)}
+input[type=range]:focus-visible{outline:2px solid var(--accent);outline-offset:3px;border-radius:8px}input[type=range]:disabled{opacity:.4}
 /* One look for every checkbox: a dark box that fills with violet */
 input[type=checkbox]{appearance:none;flex:none;width:22px;height:22px!important;margin:0;padding:0;border:1.5px solid #5b5378!important;border-radius:7px!important;background:var(--up) center/16px no-repeat!important;cursor:pointer;transition:background-color .15s,border-color .15s}input[type=checkbox]:hover{border-color:var(--accent)!important}
 input[type=checkbox]:checked{border-color:#9a80fa!important;background-color:var(--deep)!important;background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='white' stroke-width='2.2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M3.5 8.500l3 3 6-7'/%3E%3C/svg%3E")!important}
@@ -156,7 +161,7 @@ input[type=checkbox]:focus-visible{outline:2px solid var(--accent);outline-offse
 <section id="output" class="card"><h2>Output</h2><pre id="out"></pre></section>
 </div>
 <section id="run" class="card" aria-label="Run">
-<div class="top"><h2 id="title">Timeline</h2><div id="view" class="seg" role="group" aria-label="View"><button data-v="path">Datapath</button><button data-v="grid">Timeline</button></div><button id="fwd" role="switch"><span></span>Forwarding <b></b></button></div>
+<div class="top"><h2 id="title">Timeline</h2><button id="fwd" role="switch"><span></span>Forwarding <b></b></button><div id="view" class="seg" role="group" aria-label="View"><button data-v="path">Datapath</button><button data-v="grid">Timeline</button></div></div>
 <div id="path" hidden></div>
 <p id="tip" class="dim" hidden>Click a wire or a control signal to break it.</p>
 <div id="grid"></div>
@@ -206,7 +211,7 @@ input[type=checkbox]:focus-visible{outline:2px solid var(--accent);outline-offse
 // While a new version rolls out, the server can still send an old script with the new page, and browsers
 // would keep it. So check each script's fingerprint before running it, and ask again if it is an old one.
 {
-const SCRIPTS = { 'rv.js': 'd446ada547', 'datapath.js': 'e224ca8271', 'quiz.js': '072ddca3ac', 'app.js': '383a197ceb' }; // filled in by "npm run stamp"
+const SCRIPTS = { 'rv.js': 'd446ada547', 'datapath.js': 'e224ca8271', 'quiz.js': '072ddca3ac', 'app.js': 'b1917b943c' }; // filled in by "npm run stamp"
 const add = set => document.body.append(Object.assign(document.createElement('script'), { async: false }, set));
 const print = async text => [...new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(text)))].map(b => b.toString(16).padStart(2, '0')).join('').slice(0, 10);
 async function get([name, want]) {
