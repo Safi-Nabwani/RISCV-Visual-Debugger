@@ -65,7 +65,6 @@ Run them with `npm test`. After changing a script, run `npm run stamp`.
 
 ## Next
 
-- Running time from instruction percentages
 - Exam mode: predict the stalls, then check yourself
 
 ## Credits

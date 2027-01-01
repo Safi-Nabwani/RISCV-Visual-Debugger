@@ -1,6 +1,6 @@
 'use strict';
 {
-const { ABI, DATA, assemble, runSingle, runMulti, runPipeline, pipeline, COST, nops, withNops, BREAK, survivors, STATES, path, hex } = RV;
+const { ABI, DATA, assemble, runSingle, runMulti, runPipeline, pipeline, COST, average, nops, withNops, BREAK, survivors, STATES, path, hex } = RV;
 const $ = id => document.getElementById(id);
 const esc = s => String(s).replace(/[&<>"']/g, c => `&#${c.charCodeAt(0)};`);
 const NAMES = { F: 'F fetch', D: 'D decode', X: 'X execute', M: 'M memory', W: 'W write back' };
@@ -89,7 +89,7 @@ loop: lw   t2, 0(t1)
       add  t3, t3, t2
       addi t1, t1, 4
       addi t0, t0, -1
-      bnez t0, loop`, { mem: 1, read: 1, alu: 2, write: 1, unit: 'ns' }, { branchIn: 'M' }],
+      bnez t0, loop`, { fetch: 1, read: 1, alu: 2, mem: 1, write: 1, unit: 'ns' }, { branchIn: 'M' }],
   ['Exam style: how many NOPs?', 1, `# This CPU has full forwarding but no hazard
 # unit, so it never waits by itself.
 # How many NOPs does the code need, and where?
@@ -115,11 +115,15 @@ loop: add  t1, t1, t0
       bnez t0, loop`, null, null, 'nosign'],
 ];
 // What a timing question gives you. These are the lecture's numbers
-const GIVEN = { mem: 200, read: 100, alu: 200, write: 100, unit: 'ps' };
+const GIVEN = { fetch: 200, read: 100, alu: 200, mem: 200, write: 100, unit: 'ps' };
+const STEPS = ['fetch', 'read', 'alu', 'mem', 'write'];
+// A question without code. Kept as typed, because "1/3" is allowed too
+const MIX = { on: false, calc: '35', load: '20', store: '15', branch: '30', jump: '0', use: '50', taken: '50', near: '0', far: '0', n: '' };
+const DIRECT = { on: false, single: '6', multi: '4', pipe: '4' }; // cycle times, when the question gives them
 const COURSE = pipeline(); // the pipeline as the lecture builds it
 const PRESETS = { course: {}, nounit: { wait: 'none' }, nofwd: { forwarding: false }, bare: { forwarding: false, wait: 'none' } };
 
-let s = { src: EXAMPLES[0][2], cpu: 'pipe', pl: { ...COURSE }, faults: { single: '', multi: '' }, view: { single: 'path', multi: 'path', pipe: 'grid' }, at: 4, hex: false, all: false, more: false, why: false, given: { ...GIVEN } };
+let s = { src: EXAMPLES[0][2], cpu: 'pipe', pl: { ...COURSE }, faults: { single: '', multi: '' }, view: { single: 'path', multi: 'path', pipe: 'grid' }, at: 4, hex: false, all: false, more: false, why: false, given: { ...GIVEN }, mix: { ...MIX }, direct: { ...DIRECT } };
 let ended = false;
 let pick = null; // the stage the reader chose to look inside, until the clock moves
 let prog = null, one = null, sick = null, multi = null, sickMulti = null, pipe = null, need = null, before = null, timer = null, wait = null;
@@ -447,7 +451,7 @@ function drawStats() {
   const at = s.at, end = at === total(), rows = staged() ? run().rows : null;
   const done = rows ? rows.filter(r => Object.entries(r.cells).every(([c]) => Number(c) <= at) && !r.killedAt).length : at;
   const count = run().stats.instructions, g = s.given;
-  const clock = s.cpu === 'single' ? 2 * g.mem + g.read + g.alu + g.write : Math.max(g.mem, g.read, g.alu, g.write);
+  const clock = clocks()[s.cpu];
   const tile = (name, value, more = '', bad = false) => `<div class="${bad ? 'bad' : ''}"><dt>${name}</dt><dd>${value}${more && ` <small>${more}</small>`}</dd></div>`;
   const list = [tile('Finished', done, `of ${s.cpu === 'pipe' && !end ? pipe.stats.instructions : count}`), tile('Time so far', tidy(at * clock), g.unit)];
   if (s.cpu === 'pipe') {
@@ -508,16 +512,35 @@ function drawGutter() {
 // ---- Running time, worked out the way an exam answer is ----
 const plural = (n, one, many = one + 's') => `${n} ${n === 1 ? one : many}`;
 const tidy = n => String(Math.round(n * 1000) / 1000);
+// A typed number, or a fraction like 2/3. NaN if it is neither
+const amount = v => { const [, a, b] = /^\s*(\d*\.?\d+|\d+\.)\s*(?:\/\s*(\d*\.?\d+))?\s*$/.exec(v) || []; return a === undefined || Number(b) === 0 ? NaN : Number(a) / (b === undefined ? 1 : Number(b)); };
+const share = v => amount(v) / (String(v).includes('/') ? 1 : 100);
+function clocks() {
+  const g = s.given, d = s.direct, step = Math.max(...STEPS.map(k => g[k])), own = Object.fromEntries(['single', 'multi', 'pipe'].map(k => [k, amount(d[k])]));
+  return d.on && Object.values(own).every(v => v > 0) ? own : { single: STEPS.reduce((a, k) => a + g[k], 0), multi: step, pipe: step };
+}
+const CPUS = [['single', 'Single-cycle'], ['multi', 'Multi-cycle'], ['pipe', 'Pipeline']];
+const KIND = { calc: 'calculations', load: 'loads', store: 'stores', branch: 'branches', jump: 'jumps', use: 'loads used by the next instruction', near: 'others that need the result before', far: 'others that need the one before that' };
 function drawTimes() {
-  const g = s.given, u = g.unit, one800 = g.mem + g.read + g.alu + g.mem + g.write, step = Math.max(g.mem, g.read, g.alu, g.write);
-  for (const k of ['mem', 'read', 'alu', 'write', 'unit']) if (document.activeElement !== $('g-' + k)) $('g-' + k).value = g[k];
+  const g = s.given, u = g.unit, mix = s.mix.on, clock = clocks(), lost = COST[s.pl.branchIn], guess = s.pl.predict;
+  for (const k of [...STEPS, 'unit']) if (document.activeElement !== $('g-' + k)) $('g-' + k).value = g[k];
+  for (const box of document.querySelectorAll('[data-mix], [data-direct]')) if (document.activeElement !== box) box.value = box.dataset.mix ? s.mix[box.dataset.mix] : s.direct[box.dataset.direct];
+  for (const b of $('kind').children) b.setAttribute('aria-pressed', (b.dataset.kind === 'mix') === mix);
+  $('mix').hidden = !mix;
+  $('cpi').hidden = mix; // the cycles already say it
+  $('direct').checked = s.direct.on;
+  $('parts').hidden = s.direct.on;
+  $('own').hidden = !s.direct.on;
+  $('rules').textContent = `Pipeline: branches are decided in ${s.pl.branchIn} (${plural(lost, 'lost cycle')}), ${{ not: 'and it guesses that they don\'t jump', taken: 'and it guesses that they jump', right: 'but its guess is always right, so none are lost' }[guess]}.`;
+  $('clocks').innerHTML = s.direct.on ? `<li>Given in the question.<br><span class="eq">${CPUS.map(([k, name]) => `<span>${name} <b>${tidy(clock[k])} ${u}</b></span>`).join('<br>')}</span></li>`
+    : `<li><b>Single-cycle:</b> one cycle must fit the slowest instruction, a load: fetch + read + ALU + memory + write.<br><span class="eq">${STEPS.map(k => g[k]).join(' + ')} = <b>${tidy(clock.single)} ${u}</b></span></li>
+    <li><b>Multi-cycle and pipeline:</b> one cycle must fit the slowest step.<br><span class="eq">max(${STEPS.map(k => g[k]).join(', ')}) = <b>${tidy(clock.multi)} ${u}</b></span></li>`;
+  $('step2').textContent = mix ? '2. Cycles per instruction, on average' : '2. Number of cycles';
+  if (mix) return drawMix(clock, u);
   $('partial').hidden = !(one.error || multi.error || pipe.error);
-  const n = one.stats.instructions, p = pipe.stats, m = multi.stats.cycles, lost = COST[s.pl.branchIn], guess = s.pl.predict;
+  const n = one.stats.instructions, p = pipe.stats, m = multi.stats.cycles;
   $('unfixed').hidden = !need.count;
   $('unfixed').innerHTML = `<b>On the pipeline this code goes wrong</b> until you add ${plural(need.count, 'NOP')}, so its cycles are not final.`;
-  $('rules').textContent = `Pipeline: branches are decided in ${s.pl.branchIn} (${plural(lost, 'lost cycle')}), ${{ not: 'and it guesses that they don\'t jump', taken: 'and it guesses that they jump', right: 'but its guess is always right, so none are lost' }[guess]}.`;
-  $('clocks').innerHTML = `<li><b>Single-cycle:</b> one cycle must fit the slowest instruction, a load: fetch + read + ALU + memory + write.<br><span class="eq">${g.mem} + ${g.read} + ${g.alu} + ${g.mem} + ${g.write} = <b>${tidy(one800)} ${u}</b></span></li>
-    <li><b>Multi-cycle and pipeline:</b> one cycle must fit the slowest step.<br><span class="eq">max(${g.mem}, ${g.read}, ${g.alu}, ${g.write}) = <b>${tidy(step)} ${u}</b></span></li>`;
   const count = { load: 0, store: 0, calculation: 0, branch: 0, jump: 0, ecall: 0 };
   for (const { inst: i } of one.cycles) count[i.fmt === 'L' && i.op !== 'jalr' ? 'load' : i.fmt === 'S' ? 'store' : i.fmt === 'B' ? 'branch' : i.fmt === 'J' || i.op === 'jalr' ? 'jump' : i.fmt === 'E' ? 'ecall' : 'calculation']++;
   const each = { load: 5, store: 4, calculation: 4, branch: 3, jump: 3, ecall: 3 }, many = (k, c) => c === 1 ? k : k === 'branch' ? 'branches' : k + 's';
@@ -525,10 +548,37 @@ function drawTimes() {
   $('counts').innerHTML = `<li><b>Single-cycle:</b> one per instruction.<br><span class="eq">${n} × 1 = <b>${n}</b></span></li>
     <li><b>Multi-cycle:</b> depends on the kind of instruction.<br><span class="eq">${kinds.map(k => `<span>${count[k]} ${many(k, count[k])} × ${each[k]}</span>`).join(' + ')} = <b>${m}</b></span></li>
     <li><b>Pipeline:</b> one per instruction, plus 4 until the last one leaves, plus lost cycles.<br><span class="eq">${n} + 4${p.stalls ? ` + <span>${p.stalls} stall${p.stalls > 1 ? 's' : ''}</span>` : ''}${p.jumps ? ` + <span>${guess === 'not' ? `${plural(p.jumps, 'jump')} taken` : plural(p.jumps, 'wrong guess', 'wrong guesses')} × ${lost}</span>` : ''} = <b>${p.cycles}</b></span></li>`;
-  const rows = [['single', 'Single-cycle', n, one800], ['multi', 'Multi-cycle', m, step], ['pipe', 'Pipeline', p.cycles, step]].map(([id, name, cycles, clock]) => ({ id, name, cycles, clock, t: cycles * clock }));
+  const cycles = { single: n, multi: m, pipe: p.cycles };
+  drawAnswer(CPUS.map(([id, name]) => ({ id, name, cycles: cycles[id], clock: clock[id], t: cycles[id] * clock[id], cpi: cycles[id] / n })), u, r => [r.cycles, tidy(r.t)], ` CPI is cycles ÷ ${n} instructions.`);
+}
+function drawAnswer(rows, u, show, more) {
   const most = Math.max(...rows.map(r => r.t)), best = rows.reduce((a, b) => b.t < a.t ? b : a), worst = rows.reduce((a, b) => b.t > a.t ? b : a);
-  $('answer').innerHTML = rows.map(r => `<tr class="${r.id === s.cpu ? 'me' : ''}"><th scope="row">${r.name}</th><td>${r.cycles}</td><td>× ${tidy(r.clock)} ${u}</td><td><b>${tidy(r.t)} ${u}</b><i style="width:${(r.t / most * 100).toFixed(1)}%"></i></td><td>${(r.cycles / n).toFixed(2)}</td></tr>`).join('');
-  $('sum').innerHTML = best.t === worst.t ? 'All three take the same time.' : `<b>${best.name} is the fastest:</b> ${tidy(worst.t)} ÷ ${tidy(best.t)} = ${(worst.t / best.t).toFixed(2)} times faster than ${worst.name.toLowerCase()}. CPI is cycles ÷ ${n} instructions.`;
+  $('answer').innerHTML = rows.map(r => { const [cycles, time] = show(r); return `<tr class="${r.id === s.cpu ? 'me' : ''}"><th scope="row">${r.name}</th><td>${cycles}</td><td>× ${tidy(r.clock)} ${u}</td><td><b>${time} ${u}</b><i style="width:${(r.t / most * 100).toFixed(1)}%"></i></td>${s.mix.on ? '' : `<td>${r.cpi.toFixed(2)}</td>`}</tr>`; }).join('');
+  $('sum').innerHTML = (Math.abs(best.t - worst.t) < 1e-9 * most ? 'All three take the same time.' : `<b>${best.name} is the fastest:</b> ${tidy(worst.t)} ÷ ${tidy(best.t)} = ${(worst.t / best.t).toFixed(2)} times faster than ${worst.name.toLowerCase()}.`) + more;
+}
+// The same answer, from how common each kind of instruction is
+const percent = v => `${Math.round(v * 1e4) / 100}%`;
+function drawMix(clock, u) {
+  const m = s.mix, v = Object.fromEntries(Object.keys(MIX).filter(k => k !== 'on' && k !== 'n').map(k => [k, share(m[k])])), N = m.n.trim() === '' ? null : amount(m.n);
+  $('partial').hidden = true;
+  // Needing the result before costs nothing with full forwarding, so the page only asks when it matters
+  const { costs } = average(v, s.pl).pipe;
+  for (const k of ['near', 'far']) { $('m-' + k).hidden = !costs[k]; if (!costs[k]) v[k] = 0; }
+  for (const box of document.querySelectorAll('[data-mix]')) { const k = box.dataset.mix; box.classList.toggle('frac', box.value.includes('/')); box.setAttribute('aria-invalid', k === 'n' ? N !== null && !(N >= 1) : !(v[k] >= 0 && v[k] <= 1)); }
+  const all = ['calc', 'load', 'store', 'branch', 'jump'].reduce((a, k) => a + v[k], 0), bad = Object.values(v).some(x => !(x >= 0 && x <= 1)) || (N !== null && !(N >= 1)), off = !bad && Math.abs(all - 1) > .001;
+  $('unfixed').hidden = !(bad || off);
+  $('unfixed').innerHTML = bad ? '<b>One of the numbers is missing or too big.</b> Write a percentage, or a fraction like 1/3.' : `<b>The kinds add up to ${percent(all)}.</b> They should add up to 100%.`;
+  $('work').hidden = bad || off;
+  if (bad || off) return;
+  const { multi: a, pipe: b } = average(v, s.pl), term = r => `<span>${r.shares.map(percent).join(' × ')} × ${r.cost}</span>`;
+  const notes = b.terms.map(r => `${r.shares.map(percent).join(' × ')}: ${r.kind === 'branch' ? 'branches guessed wrong' : KIND[r.kind]}`).join('. ');
+  $('counts').innerHTML = `<li><b>Single-cycle:</b> always 1.<br><span class="eq"><b>1</b></span></li>
+    <li><b>Multi-cycle:</b> ${a.terms.map(r => `${KIND[r.kind]} take ${r.cost}`).join(', ')}.<br><span class="eq">${a.terms.map(term).join(' + ')} = <b>${tidy(a.cpi)}</b></span></li>
+    <li><b>Pipeline:</b> 1, plus the cycles that are lost.<br><span class="eq">1${b.terms.map(r => ' + ' + term(r)).join('')} = <b>${tidy(b.cpi)}</b></span>${notes ? `<small class="dim">${notes}.</small>` : ''}</li>`;
+  const cpi = { single: 1, multi: a.cpi, pipe: b.cpi }, times = x => x === 1 ? 'N' : `${tidy(x)}N`;
+  drawAnswer(CPUS.map(([id, name]) => ({ id, name, cpi: cpi[id], clock: clock[id], t: N === null ? cpi[id] * clock[id] : (cpi[id] * N + (id === 'pipe' ? 4 : 0)) * clock[id] })), u,
+    r => N === null ? [times(r.cpi) + (r.id === 'pipe' ? ' + 4' : ''), times(r.cpi * r.clock) + (r.id === 'pipe' ? ` + ${tidy(4 * r.clock)}` : '')] : [tidy(r.t / r.clock), tidy(r.t)],
+    N === null ? ' N is the number of instructions. In a long program the last 4 cycles hardly matter.' : '');
 }
 
 // ---- Pipeline settings, and the NOPs this code needs with them ----
@@ -572,8 +622,10 @@ function draw() {
     ended = s.at === total();
     $('back').disabled = s.at === 1;
     $('step').disabled = s.at === total();
-    drawPath(); drawGrid(); drawNotes(); drawLook(); drawState(); drawStats(); drawTimes(); drawSetup();
+    drawPath(); drawGrid(); drawNotes(); drawLook(); drawState(); drawStats(); drawSetup();
   }
+  if (!s.mix.on) $('work').hidden = false;
+  if (ready || s.mix.on) drawTimes();
   drawGutter();
 }
 
@@ -594,7 +646,7 @@ $('example').onchange = e => {
   before = null;
   if (ex[4]?.wait) s.cpu = 'pipe'; // counting NOPs only makes sense there
   if (ex[5]) { s.cpu = 'single'; s.view.single = 'path'; }
-  if (ex[3]) $('time').open = true;
+  if (ex[3]) { $('time').open = true; s.mix.on = s.direct.on = false; }
   s.faults = { single: ex[5] || '', multi: '' };
   Object.assign(s, { given: { ...(ex[3] || GIVEN) }, pl: ex[4] ? { ...COURSE, ...ex[4] } : { ...s.pl, wait: 'all', branchIn: 'X' }, src: ex[2], at: s.cpu === 'pipe' ? ex[1] : 1 });
   $('src').value = s.src; $('src').scrollTop = 0;
@@ -612,18 +664,23 @@ $('src').onkeydown = e => { if (e.key === 'Escape') $('step').focus(); };
 const cpu = name => () => { if (s.cpu === name) return; stop(); s.cpu = name; s.at = 1; draw(); store(); };
 $('single').onclick = cpu('single');
 $('multi').onclick = cpu('multi');
-for (const k of ['mem', 'read', 'alu', 'write']) $('g-' + k).oninput = e => {
-  const v = Number(e.target.value), good = e.target.value !== '' && v >= 0 && ['mem', 'read', 'alu', 'write'].some(o => (o === k ? v : s.given[o]) > 0);
+for (const k of STEPS) $('g-' + k).oninput = e => {
+  const v = Number(e.target.value), good = e.target.value !== '' && v >= 0 && STEPS.some(o => (o === k ? v : s.given[o]) > 0);
   e.target.setAttribute('aria-invalid', !good);
-  if (good) { s.given[k] = v; drawTimes(); if (prog) drawStats(); store(); }
+  if (good) { s.given[k] = v; retime(); }
 };
+function retime() { if (prog) drawStats(); $('work').hidden = false; if (prog || s.mix.on) drawTimes(); store(); }
+$('kind').onclick = e => { const k = e.target.dataset.kind; if (k) { s.mix.on = k === 'mix'; retime(); } };
+$('direct').onchange = e => { s.direct.on = e.target.checked; retime(); };
+for (const box of document.querySelectorAll('[data-mix]')) box.oninput = () => { s.mix[box.dataset.mix] = box.value; retime(); };
+for (const box of document.querySelectorAll('[data-direct]')) box.oninput = () => { s.direct[box.dataset.direct] = box.value; box.setAttribute('aria-invalid', !(amount(box.value) > 0)); retime(); };
 for (const b of document.querySelectorAll('.num button')) b.onclick = e => {
   e.preventDefault();
   const k = b.dataset.up || b.dataset.down, box = $('g-' + k), by = (s.given.unit === 'ps' ? 50 : 1) * (b.dataset.up ? 1 : -1);
   box.value = Math.max(0, tidy(Number(box.value) + by));
   box.oninput({ target: box });
 };
-$('g-unit').onchange = e => { s.given.unit = e.target.value; drawTimes(); if (prog) drawStats(); store(); };
+$('g-unit').onchange = e => { s.given.unit = e.target.value; retime(); };
 for (const box of $('setup').querySelectorAll('[data-p]')) box.onchange = () => setPipe({ [box.dataset.p]: box.type === 'checkbox' ? box.checked : box.value });
 $('preset').onchange = e => { if (e.target.value) setPipe(pipeline(PRESETS[e.target.value])); };
 $('setup').ontoggle = () => { s.setup = $('setup').open; store(); };
@@ -735,7 +792,7 @@ addEventListener('scroll', placeCard, { passive: true });
 function start(old) {
   let saved = old && old.src !== undefined ? old : null;
   if (!saved) try { saved = JSON.parse(localStorage.getItem('riscv-debugger')); } catch { /* start fresh */ }
-  if (saved && typeof saved.src === 'string') s = { ...s, ...saved, given: { ...GIVEN, ...saved.given }, pl: { ...pipeline({ forwarding: saved.fwd !== false }), ...saved.pl }, at: Number(saved.at) || 1 };
+  if (saved && typeof saved.src === 'string') s = { ...s, ...saved, given: { ...GIVEN, ...saved.given, fetch: saved.given?.fetch ?? saved.given?.mem ?? GIVEN.fetch }, mix: { ...MIX, ...saved.mix }, direct: { ...DIRECT, ...saved.direct }, pl: { ...pipeline({ forwarding: saved.fwd !== false }), ...saved.pl }, at: Number(saved.at) || 1 };
   if (!['single', 'multi', 'pipe'].includes(s.cpu)) s.cpu = 'pipe';
   s.faults = { single: saved?.fault || '', multi: '', ...saved?.faults };
   const view = saved?.view, both = typeof view === 'string' ? { single: view, multi: view } : view;

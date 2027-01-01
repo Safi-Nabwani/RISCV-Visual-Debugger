@@ -821,6 +821,27 @@ function runPipeline(prog, options) {
   return { cycles, rows, regs, mem, error, stats: { cycles: cycles.length, instructions: retired, stalls, flushed, jumps } };
 }
 
+// ---------------------------------------------------------------- A program known only by percentages
+// Exams often give no code, only how common each kind of instruction is. Every share is a fraction of 1:
+//   calc, load, store, branch, jump   of all instructions
+//   use, taken                        of the loads, how many are used right away; of the branches, how many jump
+//   near, far                         of all instructions, how many need the result of the one before, or of the one before that
+// Returns the average number of cycles per instruction, as a list of terms to add up.
+function average(mix, options) {
+  const p = pipeline(options), wait = (gap, load) => { let d = 0; while (!arrives(gap + d, 'alu', load, p)) d++; return d; };
+  const wrong = { not: mix.taken, taken: 1 - mix.taken, right: 0 }[p.predict], lost = COST[p.branchIn];
+  const multi = Object.entries({ calc: 4, load: 5, store: 4, branch: 3, jump: 3 }).map(([kind, cost]) => ({ kind, shares: [mix[kind]], cost }));
+  const pipe = [
+    { kind: 'use', shares: [mix.load, mix.use], cost: wait(1, true) },
+    { kind: 'near', shares: [mix.near], cost: wait(1, false) },
+    { kind: 'far', shares: [mix.far], cost: wait(2, false) },
+    { kind: 'branch', shares: [mix.branch, wrong], cost: lost },
+    { kind: 'jump', shares: [mix.jump], cost: p.predict === 'not' ? lost : 0 },
+  ];
+  const sum = list => list.reduce((a, { shares, cost }) => a + shares.reduce((x, y) => x * y, cost), 0), used = list => list.filter(r => r.cost && r.shares.every(Boolean));
+  return { multi: { terms: used(multi), cpi: sum(multi) }, pipe: { terms: used(pipe), cpi: 1 + sum(pipe), costs: Object.fromEntries(pipe.map(r => [r.kind, r.cost])) } };
+}
+
 // ---------------------------------------------------------------- How many NOPs does the code need?
 // Follows the path the program really takes and finds the fewest NOPs, as written in the code,
 // that let every value arrive in time on this pipeline.
@@ -918,7 +939,7 @@ function withNops(src, prog, { places }) {
   return lines.join('\n');
 }
 
-const RV = { ABI, DATA, STACK, hex, assemble, encode, runSingle, runMulti, runPipeline, pipeline, COST, nops, withNops, WIRES, STUCK, FAULTS, BREAK, survivors, STATES, path, AsmError };
+const RV = { ABI, DATA, STACK, hex, assemble, encode, runSingle, runMulti, runPipeline, pipeline, COST, average, nops, withNops, WIRES, STUCK, FAULTS, BREAK, survivors, STATES, path, AsmError };
 if (typeof module === 'object' && module.exports) module.exports = RV;
 else root.RV = RV;
 })(typeof self === 'object' ? self : this);

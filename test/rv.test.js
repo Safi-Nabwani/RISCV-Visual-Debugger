@@ -1,7 +1,7 @@
 'use strict';
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { ABI, assemble, runSingle, runMulti, runPipeline, DATA } = require('../rv.js');
+const { ABI, assemble, average, runSingle, runMulti, runPipeline, DATA } = require('../rv.js');
 
 const pipe = (src, options) => runPipeline(assemble(src), options);
 const reg = (result, name) => result.regs[ABI.indexOf(name)];
@@ -418,4 +418,21 @@ test('pipeline: a jump empties the stages behind it, one clock later', () => {
     assert.equal(r.cycles[k].lost.length, lost.length);
     assert.deepEqual(Object.entries(r.cycles[k + 1].holes).filter(([, v]) => v === 'flush').map(([s]) => s).sort(), lost);
   }
+});
+
+test('percentages: two exam questions', () => {
+  const none = { jump: 0, near: 0, far: 0 }, close = (a, b) => assert.ok(Math.abs(a - b) < 1e-9, `${a} is not ${b}`);
+  const first = average({ calc: .35, branch: .3, load: .2, store: .15, use: .5, taken: .5, ...none });
+  close(first.multi.cpi, 3.9);
+  close(first.pipe.cpi, 1.4);
+  close(average({ calc: .4, branch: .15, load: .25, store: .2, use: 1 / 5, taken: 2 / 3, ...none }).pipe.cpi, 1.25);
+});
+
+test('percentages: lost cycles follow the pipeline settings', () => {
+  const mix = { calc: .5, load: .2, store: 0, branch: .3, jump: 0, use: 0, taken: .7, near: .1, far: .1 }, cpi = o => Math.round(average(mix, o).pipe.cpi * 1e6) / 1e6;
+  assert.equal(cpi({}), 1.42);
+  assert.equal(cpi({ branchIn: 'M' }), 1.63);
+  assert.equal(cpi({ predict: 'taken' }), 1.18);
+  assert.equal(cpi({ forwarding: false }), 1.72); // 2 cycles for the result before, 1 for the one before that
+  assert.equal(cpi({ forwarding: false, WD: false }), 1.92);
 });
